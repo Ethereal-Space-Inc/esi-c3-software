@@ -28,7 +28,7 @@
       };
 
       let url = `http://${window.location.host}/sdo/${card}/${index}`;
-      if (subindex !== null && subindex !== "") {
+      if (subindex !== null && subindex !== "" && subindex !== "0") {
         url = `http://${window.location.host}/sdo/${card}/${index}/${subindex}`;
       }
 
