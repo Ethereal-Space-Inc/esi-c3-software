@@ -262,10 +262,10 @@ class PiPlasmaHandler:
 
     def __del__(self):
         if (
-            self._node_mgr.node_status("piplasma_sci") == 1
-            or self._node_mgr.node_status("piplasma_sci") == 2
+            self._node_mgr.node_status("science_card") == 1
+            or self._node_mgr.node_status("science_card") == 2
         ):
-            self._node_mgr.disable("piplasma_sci")
+            self._node_mgr.disable("science_card")
 
     def loop(self):
         if self._mock:
@@ -285,17 +285,17 @@ class PiPlasmaHandler:
 
     def _idle(self):
         if (
-            self._node_mgr.node_status("piplasma_sci") == 1
-            or self._node_mgr.node_status("piplasma_sci") == 2
+            self._node_mgr.node_status("science_card") == 1
+            or self._node_mgr.node_status("science_card") == 2
         ):
-            self._node_mgr.disable("piplasma_sci")
+            self._node_mgr.disable("science_card")
         if self._piplasma is not None:
             self._piplasma.close()
             self._piplasma = None
         time.sleep(1)
 
     def _boot_piplasma(self):
-        sci_status = self._node_mgr.node_status("piplasma_sci")
+        sci_status = self._node_mgr.node_status("science_card")
         if sci_status == 1:  # wait for the card to boot.
             time.sleep(1)
         elif sci_status == 2:  # on. Goto state 2.
@@ -304,7 +304,7 @@ class PiPlasmaHandler:
         elif sci_status == 4 or sci_status == 0xFF:  # nothing to do.
             time.sleep(10)
         else:  # turn the card on.
-            self._node_mgr.enable("piplasma_sci")
+            self._node_mgr.enable("science_card")
 
     def _process_input(self):
         self._handle_file()
@@ -373,6 +373,7 @@ class OsirisHandler:
         self._timeout = 0
         self._last_state_val = 0
         self._ppp_proc = None
+        self._bootup_state = 0
 
         if self._state.value > 1:
             self._state.value = 1
@@ -386,7 +387,8 @@ class OsirisHandler:
             time.sleep(2)
             return
 
-        # self._pwr_event
+        if self._pwr_event.is_set():
+            self._state.value = 5
 
         state_val = self._state.value
         if state_val == 0 and self._last_state_val != 0:
@@ -405,27 +407,26 @@ class OsirisHandler:
         if state_val == 5:
             self._powersave()
         if state_val == 0xFE or state_val == 0xFF:
-            time.sleep(1)
+            pass
         self._last_state_val = state_val
+        time.sleep(1)
 
     def _idle(self):
         if (
-            self._node_mgr.node_status("osiris_sci") == 1
-            or self._node_mgr.node_status("osiris_sci") == 2
+            self._node_mgr.node_status("science_card") == 1
+            or self._node_mgr.node_status("science_card") == 2
         ):
-            self._node_mgr.disable("osiris_sci")
+            self._node_mgr.disable("science_card")
 
     def _startup(self):
         """Turns on the Card. If the card dies, go to the dead mode (does nothing) otherwise cont"""
-        while self._node_mgr.node_status("osiris_sci") == 1:
-            time.sleep(0.1)
-        if self._node_mgr.node_status("osiris_sci") == 0xFF:  # dead
+        self._node_mgr.enable("science_card")
+        if self._node_mgr.node_status("science_card") == 0xFF:  # dead
             self._state.value = 0xFF
             return
-        if self._node_mgr.node_status("osiris_sci") != 2:
-            time.sleep(10)
-            return
-        self._state.value = 2
+        if self._node_mgr.node_status("science_card") == 2:
+            self._bootup_state = 0
+            self._state.value = 2
 
     def _bootup(self):
         """
@@ -433,19 +434,23 @@ class OsirisHandler:
         phase. Fails to the 0xFE state if we lose contact with the science card, requiring manual
         recovery.
         """
-        while self._timeout > 0:
+        if self._timeout > 0:
             self._timeout -= 1
             time.sleep(1)
             return
 
-        current_state = self._get_bootstate()
-        if current_state == 0:  # turn on the Oxco, wait 3 minutes for warming.
-            self._change_bootup(1, 180)
-        elif current_state == 1:  # turn on the septentrio. Allow 15 sec to boot.
-            self._change_bootup(2, 15)
-        elif current_state == 2:
-            self._change_bootup(3, 5)
-        elif current_state == 3:
+        if self.bootup_state  == 0:  # turn on the powerswitch, Oxco, wait 3 minutes for warming.
+            self._sdo_write_value(0x4000, None, 1)
+            self._sdo_write_value(0x4001, 0x1, 1)
+            self._timeout = 180
+        elif self.bootup_state == 1:  # turn on the septentrio. Allow 15 sec to boot and lock.
+            self._sdo_write_value(0x4001, 0x2, 1)
+            self._timeout = 15
+        elif self.bootup_state == 2: # turn on the LNA, Picozed.
+            self._sdo_write_value(0x4001, 0x4, 1)
+            self._sdo_write_value(0x4001, 0x3, 1)
+            self._timeout = 5
+        elif self.bootup_state == 3:
             self._activate_pppd()
             self._state.value = 3
 
@@ -462,11 +467,13 @@ class OsirisHandler:
 
     def _shutdown(self):
         # At some point in the future, we should send a command to the osiris to dump all data now.
-        self._node_mgr.disable("osiris_sci")
+        self._node_mgr.disable("science_card")
+        self._bootup_state = 0
         self._state.value = 0
 
     def _powersave(self):
-        self._node_mgr.disable("osiris_sci")
+        self._node_mgr.disable("science_card")
+        self._bootup_state = 0
 
         if not self._pwr_event.is_set():
             self._state.value = 1
@@ -489,27 +496,39 @@ class OsirisHandler:
             "921600",
         ])
 
-    def _change_bootup(self, new_state: int, timeout: int) -> None:
-        self._timeout = 5
-        res = self._set_bootstate(2)
-        if not res:
-            self._state.value = 0xFE
+    def _sdo_read_value(self, index: int, subindex: int) -> int:
+        """Everything that we're reading is unsigned, so -1 indicates failure."""
+        if subindex == 0:
+            subindex = None
 
-    def _set_bootstate(self, new_state: int) -> bool:
-        try:
-            self._node.sdo_write("osiris_sci", 0x4001, 0x2, new_state)
-        except SdoError as e:
-            logger.error(f"failed to send sdo command : {e}")
-            return False
-        return True
-
-    def _get_bootstate(self, new_state: int) -> int:
-        try:
-            value = self._node.sdo_read("osiris_sci", 0x4001, 0x2)
-        except SdoError as e:
-            logger.error(f"failed to send sdo command : {e}")
-            return -1
+        tries = 0
+        while True:
+            try:
+                value = self._node.sdo_read("science_card", index, subindex)
+            except SdoError as e:
+                logger.error(f"failed to send sdo command to science card: {e}")
+                tries += 1
+                if tries > 2:
+                    return -1
+                time.sleep(1)
         return value
+
+    def _sdo_write_value(self, index: int, subindex: int, value: int) -> bool:
+        """Everything that we're reading is unsigned, so -1 indicates failure."""
+        if subindex == 0:
+            subindex = None
+
+        tries = 0
+        while True:
+            try:
+                value = self._node.sdo_write("science_card", index, subindex, value)
+            except SdoError as e:
+                logger.error(f"failed to send sdo command to science card: {e}")
+                tries += 1
+                if tries > 2:
+                    return False
+                time.sleep(1)
+        return True
 
     def _send_file_to_picozed(self) -> None:
         filename = self._file_register.value
