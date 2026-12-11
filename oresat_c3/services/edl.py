@@ -175,6 +175,9 @@ class EdlService(Service):
     def _hmac_key(self) -> bytes:
         edl_rec = self.node.od["edl"]
         active_key = edl_rec["active_crypto_key"].value
+        if active_key > 3:
+            edl_rec["active_crypto_key"].value = 0
+            active_key = 0
         return edl_rec[f"crypto_key_{active_key}"].value
 
     @property
