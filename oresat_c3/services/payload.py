@@ -416,7 +416,7 @@ class OsirisHandler:
             self._node_mgr.node_status("science_card") == 1
             or self._node_mgr.node_status("science_card") == 2
         ):
-            self._node_mgr.disable("science_card")
+            self._shutdown()
 
     def _startup(self):
         """Turns on the Card. If the card dies, go to the dead mode (does nothing) otherwise cont"""
@@ -460,10 +460,12 @@ class OsirisHandler:
             self._send_file_to_picozed()
             self._file_register.value = ""
 
+        if not self._node.od["performance_override"].value:
+            self._node.od["performance_override"].value = True
+
         # should we powersave?
         if self._pwr_event.is_set():
             self._state.value = 5
-            self._idle()
 
     def _shutdown(self):
         # At some point in the future, we should send a command to the osiris to dump all data now.
@@ -471,9 +473,18 @@ class OsirisHandler:
         self._bootup_state = 0
         self._state.value = 0
 
+        if self._node.od["performance_override"].value:
+            self._node.od["performance_override"].value = False
+
     def _powersave(self):
-        self._node_mgr.disable("science_card")
-        self._bootup_state = 0
+        if (
+            self._node_mgr.node_status("science_card") == 1
+            or self._node_mgr.node_status("science_card") == 2
+        ):
+            self._node_mgr.disable("science_card")
+            self._bootup_state = 0
+            if self._node.od["performance_override"].value:
+                self._node.od["performance_override"].value = False
 
         if not self._pwr_event.is_set():
             self._state.value = 1
