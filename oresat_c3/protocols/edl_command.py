@@ -381,7 +381,7 @@ EDL_COMMANDS = {
     EdlCommandCode.OPD_ENABLE: EdlCommand("B?", "B"),
     EdlCommandCode.OPD_RESET: EdlCommand("B", "B"),
     EdlCommandCode.OPD_STATUS: EdlCommand("B", "B"),
-    EdlCommandCode.RTC_SET_TIME: EdlCommand("I", "?"),
+    EdlCommandCode.RTC_SET_TIME: EdlCommand("IB", "?"),
     EdlCommandCode.TIME_SYNC: EdlCommand(None, "?"),
     EdlCommandCode.BEACON_PING: EdlCommand(),
     EdlCommandCode.PING: EdlCommand("I", "I"),

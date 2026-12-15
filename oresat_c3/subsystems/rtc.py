@@ -10,11 +10,12 @@ from olaf import logger
 
 """
     Default string name "rtc-rv3028" is temporary.
-    Add Udev rules should and reflect:
+    Add Udev rules... should reflect:
         /dev/rtc0 -> [octavo_rtc, main_rtc, etc...]
         /dev/rtc1 -> [ext_rtc, rv3028, etc...]
+        Where i in rtc{i} is dynamic
 """
-def get_rtc_id(dev_name: str="rtc-rv3028") -> str | None:
+def get_rtc_id(dev_name: str="rtc-rv3028") -> int:
     """
     Get RTC device identifier
     Parameters
@@ -24,8 +25,8 @@ def get_rtc_id(dev_name: str="rtc-rv3028") -> str | None:
 
     Returns
     -------
-    str:
-        The RTC device id or None.
+    int:
+        The RTC device id number or -1
     """
 
     for i in range(2):
@@ -35,20 +36,20 @@ def get_rtc_id(dev_name: str="rtc-rv3028") -> str | None:
 
             with open(rtc_name_path, "r") as f:
                 if dev_name in f.read():
-                    return f"rtc{i}"
+                    return i
         else:
-            logger.error("RTC does not exist")
-    return None
+            logger.error(f"RTC does not exist: {rtc_dev_path}")
+    return -1
 
 
-def get_rtc_time(rtc: str | None = None) -> float:
+def get_rtc_time(rtc_id: int = 0) -> float:
     """
     Get the RTC time.
 
     Parameters
     ----------
-    str | None: rtc | None
-        RTC device id.
+    int: rtc_id
+        RTC device id number or -1
 
     Returns
     -------
@@ -56,8 +57,10 @@ def get_rtc_time(rtc: str | None = None) -> float:
         The RTC time or -1.0 on error.
     """
 
-    if rtc is None:
+    if rtc_id == -1:
         rtc = "rtc0"
+    else:
+        rtc = f"rtc{rtc_id}"
 
     rtc_time_path = f"/sys/class/rtc/{rtc}/since_epoch"
     if not os.path.exists(rtc_time_path):
@@ -70,7 +73,7 @@ def get_rtc_time(rtc: str | None = None) -> float:
     return ts
 
 
-def set_rtc_time(ts: float, rtc: str | None = None) -> bool:
+def set_rtc_time(ts: float, rtc_id: int = 0) -> bool:
     """
     Set the RTC time.
 
@@ -81,11 +84,17 @@ def set_rtc_time(ts: float, rtc: str | None = None) -> bool:
     float: ts
         The timestamp to set the RTC to.
 
-    str | None: rtc | None
-        RTC device id.
+    int: rtc_id
+        RTC device id number or -1.
     """
 
-    rtc_path = f"/dev/{rtc}"
+    if rtc_id == -1:
+        rtc = "rtc0" 
+        rtc_id = 0
+    else:
+        rtc = f"rtc{rtc_id}"
+
+    rtc_path = f"/dev/rtc{rtc_id}"
     if not os.path.exists(rtc_path):
         logger.error("RTC does not exist")
         return False
@@ -118,7 +127,7 @@ def set_rtc_time_to_system_time() -> bool:
     for i in range(2):
         dev_path = f"/dev/rtc{i}"
         if os.path.exists(dev_path):
-            ret = set_rtc_time(time(), f"rtc{i}") and ret
+            ret = set_rtc_time(time(), i) and ret
     return ret
 
 def set_system_time_to_rtc_time() -> bool:
