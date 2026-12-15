@@ -349,6 +349,13 @@ class PiPlasmaHandler:
         self._store.create_file(new_file)
         self._file = new_file
 
+        files = self.node.fwrite_cache.files("piplasma")
+        while len(files) > self._od_max_num_files.value:
+            files = sorted(files)
+            logger.warning(f"Deleting file {files[0].name}")
+            self.node.fwrite_cache.delete_file(files[0])
+            files = self.node.fwrite_cache.files("piplasma")
+
 
 ### TODO: ISSUES WITH THE OSIRIS HANDLER
 ### does not delete files if we have too many
