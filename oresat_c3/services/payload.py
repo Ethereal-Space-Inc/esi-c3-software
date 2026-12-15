@@ -235,8 +235,6 @@ class BeeconHandler:
             self._state.value = 1
 
 
-### TODO: ISSUES WITH THE PIPLASMA HANDLER
-### does not delete files if we have too many
 class PiPlasmaHandler:
     THRESHOLD = 524288  # 2^19, ~1 orbit of data.
 

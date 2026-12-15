@@ -44,6 +44,7 @@ class MissionDatabaseService(Service):
 
         self._init_battery_od()
         self._init_power_od()
+        self._init_adcsrep_od()
         self._init_gps_od()
 
     def on_loop(self) -> None:
@@ -55,6 +56,7 @@ class MissionDatabaseService(Service):
         try:
             self._handle_gps()
             self._record_power()
+            self._record_adcsrep()
         except Exception as e:
             logger.error(f"MDB service experienced following issue!: {e}")
             self._od_active.value = False
@@ -116,37 +118,38 @@ class MissionDatabaseService(Service):
 
         self._power_file_data = ""
         self._power_file_data += self._power_header + "\n"
-        self._power_data_start = monotonic()
+        self._power_datapoints = 0
 
     def _record_power(self) -> None:
         line = f"{int(time())},"
         for var in self._ods_power_system:
             line += f"{var.value},"
         self._power_file_data += line + "\n"
+        self._power_datapoints += 1
         self._handle_power_file()
 
     def _handle_power_file(self) -> None:
         """Hardcode the power file to take 90 min of data."""
-        if self._power_data_start + 54 > monotonic():
+        if self._power_datapoints < self._od_data_per_file.value:
             return
 
         new_file_name = new_oresat_file("powercsv", "c3", -1, ".csv")
-        new_file_path = abspath(self.node.fwrite_cache.dir + new_file_name)
+        print(self.node.fwrite_cache.dir)
+        new_file_path = abspath(self.node.fwrite_cache.dir + "/" + new_file_name)
         logger.info(f"Making file {new_file_name}")
         with open(new_file_path, "w") as f:
             f.write(self._power_file_data)
 
         #ugly. TODO: Improve?
-        new_archive = f"{new_file_path[:-4]}.tar"
+        new_archive = f"{new_file_name[:-4]}.tar.gz"
         cmd = f"tar -czf {new_archive} {new_file_path}"
         subprocess.run(cmd, shell=True, cwd=self.node.fwrite_cache.dir)
-        self.node.fwrite_cache.add(new_file_path, True)
-        self.node.fwrite_cache.add(new_archive, True)
+        self.node.fwrite_cache.update_filelist()
         self.node.fwrite_cache.delete_file(Path(new_file_path))
 
         self._power_file_data = ""
         self._power_file_data += self._power_header + "\n"
-        self._power_data_start = monotonic()
+        self._power_datapoints = 0
 
         files = self.node.fwrite_cache.files("powercsv")
         while len(files) > self._od_max_num_files.value:
@@ -155,7 +158,86 @@ class MissionDatabaseService(Service):
             self.node.fwrite_cache.delete_file(files[0])
             files = self.node.fwrite_cache.files("powercsv")
 
-        self.current_datapoints = 0
+    ### ADCS Reporting Functions
+    def _init_adcsrep_od(self) -> None:
+        """
+        Creates the list of ADCS reporting ODvars to be used. Values should be preceeded by the
+        python time.time()
+        """
+        self._adcsrep_header = "time,"
+        self._ods_adcsrep_system = []
+
+        # k gives the name of the card, which is also used for generating the rpdo receiving point
+        for k in self.node.od_db.keys():
+            if "star_tracker" in k:
+                item = self.node.od[k][1] # 0x1
+                self._ods_adcsrep_system.append(item)
+                self._adcsrep_header += f"{k} {item.name},"
+                item = self.node.od[k][2] # 0x2
+                self._ods_adcsrep_system.append(item)
+                self._adcsrep_header += f"{k} {item.name},"
+                for i in range(9, 16):
+                    item = self.node.od[k][i] # 0x9 to 0xF
+                    self._ods_adcsrep_system.append(item)
+                    self._adcsrep_header += f"{k} {item.name},"
+            elif "adcs" in k:
+                for i in range(1, 4):
+                    item = self.node.od[k][i] # 0x1 to 0xA
+                    self._ods_adcsrep_system.append(item)
+                    self._adcsrep_header += f"{k} {item.name},"
+                item = self.node.od[k][7] # 0x2
+                self._ods_adcsrep_system.append(item)
+                self._adcsrep_header += f"{k} {item.name},"
+                for i in range(0xE, 0x1A):
+                    item = self.node.od[k][i] # 0x1 to 0xA
+                    self._ods_adcsrep_system.append(item)
+                    self._adcsrep_header += f"{k} {item.name},"
+            elif "rw" in k:
+                for i in range(1, 11):
+                    item = self.node.od[k][i] # 0x1 to 0xA
+                    self._ods_adcsrep_system.append(item)
+                    self._adcsrep_header += f"{k} {item.name},"
+
+        self._adcsrep_file_data = ""
+        self._adcsrep_file_data += self._adcsrep_header + "\n"
+        self._adcsrep_datapoints = 0
+
+    def _record_adcsrep(self) -> None:
+        line = f"{int(time())},"
+        for var in self._ods_adcsrep_system:
+            line += f"{var.value},"
+        self._adcsrep_file_data += line + "\n"
+        self._adcsrep_datapoints += 1
+        self._handle_adcsrep_file()
+
+    def _handle_adcsrep_file(self) -> None:
+        """Hardcode the adcs reporting file to take 90 min of data."""
+        if self._adcsrep_datapoints < self._od_data_per_file.value:
+            return
+
+        new_file_name = new_oresat_file("adcsrep", "c3", -1, ".csv")
+        new_file_path = abspath(self.node.fwrite_cache.dir + "/" + new_file_name)
+        logger.info(f"Making file {new_file_name}")
+        with open(new_file_path, "w") as f:
+            f.write(self._adcsrep_file_data)
+
+        #ugly. TODO: Improve?
+        new_archive = f"{new_file_name[:-4]}.tar.gz"
+        cmd = f"tar -czf {new_archive} {new_file_path}"
+        subprocess.run(cmd, shell=True, cwd=self.node.fwrite_cache.dir)
+        self.node.fwrite_cache.update_filelist()
+        self.node.fwrite_cache.delete_file(Path(new_file_path))
+
+        self._adcsrep_file_data = ""
+        self._adcsrep_file_data += self._adcsrep_header + "\n"
+        self._adcsrep_datapoints = 0
+
+        files = self.node.fwrite_cache.files("adcsrep")
+        while len(files) > self._od_max_num_files.value:
+            files = sorted(files)
+            logger.warning(f"Deleting file {files[0].name}")
+            self.node.fwrite_cache.delete_file(files[0])
+            files = self.node.fwrite_cache.files("adcsrep")
 
     ### GPS Functions
     def _init_gps_od(self) -> None:
