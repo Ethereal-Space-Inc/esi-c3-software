@@ -235,7 +235,7 @@ class BeeconHandler:
             self._state.value = 1
 
 
-### TODO: ISSUES WITH THE OSIRIS HANDLER
+### TODO: ISSUES WITH THE PIPLASMA HANDLER
 ### does not delete files if we have too many
 class PiPlasmaHandler:
     THRESHOLD = 524288  # 2^19, ~1 orbit of data.
@@ -387,7 +387,7 @@ class OsirisHandler:
             time.sleep(2)
             return
 
-        if self._pwr_event.is_set():
+        if self._pwr_event.is_set() and self._state.value != 0:
             self._state.value = 5
 
         state_val = self._state.value
@@ -456,6 +456,7 @@ class OsirisHandler:
 
     def _active(self):
         # have we been commanded to send a file to the osiris?
+        # TODO: COuld be better.
         if self._file_register.value != "":
             self._send_file_to_picozed()
             self._file_register.value = ""
@@ -555,6 +556,7 @@ class OsirisHandler:
 ### does not chunk files well if we've got too much. realistically file archive creation should
 #   happen in the payload handler, not downlink
 ### Downlink is heavy enough that it should use performance override
+### Need to think about how it is told to downlink more
 class OsirisDownlink:
     """Class intended to handle managing the downlink through the SDR. Works with but independent of
     the OsirisHandler. Has its own cfdp source entity."""

@@ -268,28 +268,29 @@ class StateService(Service):
     @property
     def is_bat_lvl_good(self) -> bool:
         """bool: Helper property to check if the battery levels are above low."""
-        good = True
+        good_1 = True
+        good_2 = True
 
         if "battery_1" in self.node._od_db.keys():
-            good = good and (
+            good_1 = good_1 and (
                 self._b1_p1_voltage.value > self.BAT_LEVEL_LOW
                 or self._b1_p1_voltage.value < self.BAT_LEVEL_INCOHERENT
             )
-            good = good and (
+            good_1 = good_1 and (
                 self._b1_p2_voltage.value > self.BAT_LEVEL_LOW
                 or self._b1_p2_voltage.value < self.BAT_LEVEL_INCOHERENT
             )
         if "battery_2" in self.node._od_db.keys():
-            good = good and (
+            good_2 = good_2 and (
                 self._b2_p1_voltage.value > self.BAT_LEVEL_LOW
                 or self._b2_p1_voltage.value < self.BAT_LEVEL_INCOHERENT
             )
-            good = good and (
+            good_2 = good_2 and (
                 self._b2_p2_voltage.value > self.BAT_LEVEL_LOW
                 or self._b2_p2_voltage.value < self.BAT_LEVEL_INCOHERENT
             )
 
-        return good
+        return good_1 or good_2
 
     def store_state(self):
         """Store the state in F-RAM."""
