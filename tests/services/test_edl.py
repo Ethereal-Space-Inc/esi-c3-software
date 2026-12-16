@@ -60,6 +60,7 @@ class TestEdl(unittest.TestCase):
     def setUp(self):
         config = OreSatConfig(Mission.default())
         self.od = config.od_db["c3"]
+        self.od["edl"]["scid"] = SCID
         network = CanNetwork("virtual", "vcan0")
         self.node = MockMasterNode(network, self.od, config.od_db)
 
