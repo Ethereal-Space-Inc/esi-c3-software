@@ -562,6 +562,9 @@ class OsirisHandler:
 #   happen in the payload handler, not downlink
 ### Downlink is heavy enough that it should use performance override
 ### Need to think about how it is told to downlink more
+
+### INTERIM
+### NOT FOR PRODUCTION.
 class OsirisDownlink:
     """Class intended to handle managing the downlink through the SDR. Works with but independent of
     the OsirisHandler. Has its own cfdp source entity."""
@@ -637,8 +640,8 @@ class OsirisDownlink:
         subprocess.run(cmd, shell=True, cwd=self._fread.dir)
 
         # delete the files that are now in the archive.
-        # for file in files_to_downlink[:]:
-        #     self._fread.delete_file(OreSatFile(file))
+        for file in files_to_downlink[:]:
+            self._fread.delete_file(file)
 
         return new_archive
 
