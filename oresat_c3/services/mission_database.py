@@ -140,7 +140,7 @@ class MissionDatabaseService(Service):
         with open(new_file_path, "w") as f:
             f.write(self._power_file_data)
 
-        #ugly. TODO: Improve?
+        # ugly. TODO: Improve?
         new_archive = f"{new_file_name[:-4]}.tar.gz"
         cmd = f"tar -czf {new_archive} {new_file_path}"
         subprocess.run(cmd, shell=True, cwd=self.node.fwrite_cache.dir)
@@ -170,31 +170,31 @@ class MissionDatabaseService(Service):
         # k gives the name of the card, which is also used for generating the rpdo receiving point
         for k in self.node.od_db.keys():
             if "star_tracker" in k:
-                item = self.node.od[k][1] # 0x1
+                item = self.node.od[k][1]  # 0x1
                 self._ods_adcsrep_system.append(item)
                 self._adcsrep_header += f"{k} {item.name},"
-                item = self.node.od[k][2] # 0x2
+                item = self.node.od[k][2]  # 0x2
                 self._ods_adcsrep_system.append(item)
                 self._adcsrep_header += f"{k} {item.name},"
                 for i in range(9, 16):
-                    item = self.node.od[k][i] # 0x9 to 0xF
+                    item = self.node.od[k][i]  # 0x9 to 0xF
                     self._ods_adcsrep_system.append(item)
                     self._adcsrep_header += f"{k} {item.name},"
             elif "adcs" in k:
                 for i in range(1, 4):
-                    item = self.node.od[k][i] # 0x1 to 0xA
+                    item = self.node.od[k][i]  # 0x1 to 0xA
                     self._ods_adcsrep_system.append(item)
                     self._adcsrep_header += f"{k} {item.name},"
-                item = self.node.od[k][7] # 0x2
+                item = self.node.od[k][7]  # 0x2
                 self._ods_adcsrep_system.append(item)
                 self._adcsrep_header += f"{k} {item.name},"
                 for i in range(0xE, 0x1A):
-                    item = self.node.od[k][i] # 0x1 to 0xA
+                    item = self.node.od[k][i]  # 0x1 to 0xA
                     self._ods_adcsrep_system.append(item)
                     self._adcsrep_header += f"{k} {item.name},"
             elif "rw" in k:
                 for i in range(1, 11):
-                    item = self.node.od[k][i] # 0x1 to 0xA
+                    item = self.node.od[k][i]  # 0x1 to 0xA
                     self._ods_adcsrep_system.append(item)
                     self._adcsrep_header += f"{k} {item.name},"
 
@@ -221,7 +221,7 @@ class MissionDatabaseService(Service):
         with open(new_file_path, "w") as f:
             f.write(self._adcsrep_file_data)
 
-        #ugly. TODO: Improve?
+        # ugly. TODO: Improve?
         new_archive = f"{new_file_name[:-4]}.tar.gz"
         cmd = f"tar -czf {new_archive} {new_file_path}"
         subprocess.run(cmd, shell=True, cwd=self.node.fwrite_cache.dir)
@@ -263,7 +263,7 @@ class MissionDatabaseService(Service):
         self._set_od_gps()
         self._update_gps_file()
 
-        if ( # shut off if low on power or we are out of the capture window.
+        if (  # shut off if low on power or we are out of the capture window.
             not self.is_bat_lvl_good
             or monotonic() + self._gps_enabled_time > self._od_active_timeout.value
         ):

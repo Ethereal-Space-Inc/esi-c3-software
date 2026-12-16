@@ -1,4 +1,5 @@
 """Class for the datagrams from the banc3 sband sdr, plus the opcode enum."""
+
 import struct
 from enum import IntEnum
 
@@ -82,7 +83,7 @@ class pppDatagram:
     def get_heartbeat_info(self) -> [int, int, int]:
         """NMT state u8, period ms u16, boot_id u32"""
         if self.opcode != ppp_opcode.HEARTBEAT:
-            return [0,0,0]
+            return [0, 0, 0]
 
         state = self._payload[0]
         period = int.from_bytes(self._payload[1:3], "little")
@@ -109,7 +110,6 @@ class pppDatagram:
             raise pppDatagramError("tried to read data from non READ_RSP datagram")
         return self._payload[7:]
 
-
     # Constructors
     @classmethod
     def make_read_datagram(cls, seq_num: int, index: int, subindex: int):
@@ -120,12 +120,7 @@ class pppDatagram:
 
     @classmethod
     def make_write_datagram(
-        cls,
-        seq_num: int,
-        index: int,
-        subindex: int,
-        in_payload: bytes,
-        windowed: bool = False
+        cls, seq_num: int, index: int, subindex: int, in_payload: bytes, windowed: bool = False
     ):
         """Helper functioin to make a read datagram with the minimum inputs"""
         if len(in_payload) > 1400:
@@ -137,12 +132,12 @@ class pppDatagram:
     @classmethod
     def make_heartbeat(cls, seq_num: int):
         """Makes a heartbeat. Hardcoded since if we're not in a good state then we're dead."""
-        payload = b"\x05\xE8\x01\x00\x00\x00" # we're fine, 1000ms, session id 1 (LE)
+        payload = b"\x05\xe8\x01\x00\x00\x00"  # we're fine, 1000ms, session id 1 (LE)
         return pppDatagram(ppp_opcode(0x10), seq_num, payload)
 
     @classmethod
     def decode(cls, data: bytes):
-        """Creates and returns a datagram object based on the """
+        """Creates and returns a datagram object based on the"""
         if data[0:2] != cls.PPP_HEADER:
             raise pppDatagramError(f"datagram header failed to parse: {data[0:2].hex()}")
 
@@ -159,9 +154,9 @@ class pppDatagram:
             raise pppDatagramError(
                 f"payload length {payload_len + 8} is longer than recieved data: {len(data)}"
             )
-        payload = data[8:8+payload_len]
+        payload = data[8 : 8 + payload_len]
 
-        return pppDatagram(opcode,seq_num, payload, windowed=flags)
+        return pppDatagram(opcode, seq_num, payload, windowed=flags)
 
     @property
     def header(self):
@@ -183,28 +178,28 @@ class pppDatagram:
             return self._subindex
         return -1
 
-    def _tpdo1 (self) -> [[int, int, int]]:
+    def _tpdo1(self) -> [[int, int, int]]:
         """Returns type information for tpdo1."""
         return [
             [0x505C, 0x1, int.from_bytes(self._payload[1:5], "little")],
-            [0x505C, 0x2, int.from_bytes(self._payload[5:9], "little")]
+            [0x505C, 0x2, int.from_bytes(self._payload[5:9], "little")],
         ]
 
-    def _tpdo3 (self) -> [[int, int, float]]:
+    def _tpdo3(self) -> [[int, int, float]]:
         """Returns type information for tpdo3."""
         return [
             [0x505C, 0x5, struct.unpack("<f", self._payload[1:5])],
-            [0x505C, 0x6, struct.unpack("<f", self._payload[5:9])]
+            [0x505C, 0x6, struct.unpack("<f", self._payload[5:9])],
         ]
 
-    def _tpdo4 (self) -> [[int, int, int]]:
+    def _tpdo4(self) -> [[int, int, int]]:
         """Returns type information for tpdo4."""
         return [
             [0x505C, 0x7, int.from_bytes(self._payload[1:3], "little")],
             [0x505C, 0x8, int.from_bytes(self._payload[3:5], "little")],
-            [0x505C, 0x9, int.from_bytes(self._payload[5:7], "little")]
+            [0x505C, 0x9, int.from_bytes(self._payload[5:7], "little")],
         ]
 
-    def _log_abort (self, code: int) -> str:
+    def _log_abort(self, code: int) -> str:
         if code in ABORT_CODES:
             return f"Datagram error code {code}: {ABORT_CODES[code]}"

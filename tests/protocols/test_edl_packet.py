@@ -16,6 +16,7 @@ from oresat_c3.protocols.uslp import TC_MIN_LEN, unpack_frame
 
 SCID = 0x4F53
 
+
 class TestEdlPacket(unittest.TestCase):
     """Test the EdlPacket."""
 

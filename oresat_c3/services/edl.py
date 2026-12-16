@@ -69,11 +69,15 @@ class EdlService(Service):
         self._file_uplink: SimpleQueue[TransferFrame] = channel_router_service.request_uplink_route(
             EdlVcid.FILE_TRANSFER
         )
-        self._payload_file_downlink: SimpleQueue[bytes] = channel_router_service.request_downlink_route(  # noqa: E501
-            EdlVcid.PAYLOAD_FILE_DOWNLINK
+        self._payload_file_downlink: SimpleQueue[bytes] = (
+            channel_router_service.request_downlink_route(  # noqa: E501
+                EdlVcid.PAYLOAD_FILE_DOWNLINK
+            )
         )
-        self._payload_file_uplink: SimpleQueue[TransferFrame] = channel_router_service.request_uplink_route(  # noqa: E501
-            EdlVcid.PAYLOAD_FILE_DOWNLINK
+        self._payload_file_uplink: SimpleQueue[TransferFrame] = (
+            channel_router_service.request_uplink_route(  # noqa: E501
+                EdlVcid.PAYLOAD_FILE_DOWNLINK
+            )
         )
         self._node_flasher_service = node_flasher_service
 

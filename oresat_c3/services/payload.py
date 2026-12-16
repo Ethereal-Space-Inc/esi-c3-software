@@ -49,7 +49,7 @@ class PayloadService(Service):
         edl_srvce: EdlService,
         node_mgr: NodeManagerService,
         mission: Mission,
-        mock: bool = True
+        mock: bool = True,
     ) -> None:
         super().__init__()
         self._node_mgr = node_mgr
@@ -87,7 +87,7 @@ class PayloadService(Service):
                 self.node.fwrite_cache,
                 self._power_indicatior_event,
                 self._mock,
-                self.node
+                self.node,
             )
             self._downlink_end = Event()
             self._downlink_handler = OsirisDownlink(
@@ -96,7 +96,7 @@ class PayloadService(Service):
                 self._edl,
                 self._sdr_should_enable,
                 self._sdr_sband_downlink,
-                self._downlink_end
+                self._downlink_end,
             )
         elif self._mission.__str__() == "osiris_c":
             logger.info("creating osiris-c payload handler - Empty right now")
@@ -177,8 +177,9 @@ class PayloadService(Service):
                 self._downlink_thread.join()
 
             self._downlink_end.clear()
-            self._downlink_thread = Thread(target = self._downlink_handler.handle_downlink)
+            self._downlink_thread = Thread(target=self._downlink_handler.handle_downlink)
             self._downlink_thread.start()
+
 
 class BeeconHandler:
     # Beecon state pseudoenum:
@@ -366,7 +367,7 @@ class OsirisHandler:
         read_store: CacheStore,
         pwr_event: Event,
         mock: bool,
-        node: MasterNode
+        node: MasterNode,
     ):
         self._state = in_state
         self._node_mgr = node_mgr
@@ -444,14 +445,14 @@ class OsirisHandler:
             time.sleep(1)
             return
 
-        if self.bootup_state  == 0:  # turn on the powerswitch, Oxco, wait 3 minutes for warming.
+        if self.bootup_state == 0:  # turn on the powerswitch, Oxco, wait 3 minutes for warming.
             self._sdo_write_value(0x4000, None, 1)
             self._sdo_write_value(0x4001, 0x1, 1)
             self._timeout = 180
         elif self.bootup_state == 1:  # turn on the septentrio. Allow 15 sec to boot and lock.
             self._sdo_write_value(0x4001, 0x2, 1)
             self._timeout = 15
-        elif self.bootup_state == 2: # turn on the LNA, Picozed.
+        elif self.bootup_state == 2:  # turn on the LNA, Picozed.
             self._sdo_write_value(0x4001, 0x4, 1)
             self._sdo_write_value(0x4001, 0x3, 1)
             self._timeout = 5
@@ -496,22 +497,24 @@ class OsirisHandler:
             self._state.value = 1
 
     def _activate_pppd(self):
-        self._ppp_proc = subprocess.Popen([
-            "/usr/sbin/pppd",
-            "nodetach",
-            "nocrtscts",
-            "lock",
-            "noauth",
-            "maxfail",
-            "0",
-            "persist",
-            "10.0.41.1:10.0.41.2",
-            "passive",
-            "local",
-            "noproxyarp",
-            "/dev/ttyS3",
-            "921600",
-        ])
+        self._ppp_proc = subprocess.Popen(
+            [
+                "/usr/sbin/pppd",
+                "nodetach",
+                "nocrtscts",
+                "lock",
+                "noauth",
+                "maxfail",
+                "0",
+                "persist",
+                "10.0.41.1:10.0.41.2",
+                "passive",
+                "local",
+                "noproxyarp",
+                "/dev/ttyS3",
+                "921600",
+            ]
+        )
 
     def _sdo_read_value(self, index: int, subindex: int) -> int:
         """Everything that we're reading is unsigned, so -1 indicates failure."""
@@ -563,6 +566,7 @@ class OsirisHandler:
 ### Downlink is heavy enough that it should use performance override
 ### Need to think about how it is told to downlink more
 
+
 ### INTERIM
 ### NOT FOR PRODUCTION.
 class OsirisDownlink:
@@ -576,7 +580,7 @@ class OsirisDownlink:
         edlsrv: EdlService,
         should_enable: ODVariable,
         downlink_through_sband: ODVariable,
-        kill_downlink: Event
+        kill_downlink: Event,
     ):
         """Create the cfdp source entity."""
 
@@ -617,7 +621,7 @@ class OsirisDownlink:
             self.GND_ID,
             self.SAT_ID,
             self._event,
-            busy_delay=0.001
+            busy_delay=0.001,
         )
         # self._cfdp_source_handler.start()
         self._kill_downlink = kill_downlink
@@ -654,8 +658,8 @@ class OsirisDownlink:
             destination_id=self.GND_ID,
             source_file=Path(file),
             dest_file=Path(file),
-            trans_mode=TransmissionMode.UNACKNOWLEDGED, # for testing, blind transfer
-            closure_requested=False
+            trans_mode=TransmissionMode.UNACKNOWLEDGED,  # for testing, blind transfer
+            closure_requested=False,
         )
 
         self._payload_put_req_queue.put(put_req)

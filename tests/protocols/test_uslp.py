@@ -11,6 +11,7 @@ from oresat_c3.protocols.uslp import make_frame, unpack_frame
 HMAC_KEY = b"\x00" * 32
 SCID = 0x4F53
 
+
 class TestMakeFrameUnpackFrame(unittest.TestCase):
     """Tests for making and unpacking USLP frames."""
 

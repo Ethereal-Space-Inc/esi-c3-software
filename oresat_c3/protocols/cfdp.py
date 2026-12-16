@@ -557,7 +557,7 @@ class SourceEntityHandler(Thread):
         gnd_id: ByteFieldU8,
         sat_id: ByteFieldU8,
         stop_signal: Event,
-        busy_delay = 0.1
+        busy_delay=0.1,
     ):
         super().__init__()
         src_seq_count_provider = SeqCountProvider(16)

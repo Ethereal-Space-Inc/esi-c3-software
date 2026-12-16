@@ -121,7 +121,7 @@ class RadiosService(Service):
                 self._sband_status,
                 self._sband_timeout,
                 self._sband_enable,
-                self.node.remote_nodes["sdr"]
+                self.node.remote_nodes["sdr"],
             )
         else:
             self.sband = None
@@ -266,11 +266,7 @@ class RadiosService(Service):
             return
         self.sband.state_machine()
 
-        if (
-            self.sband.can_send_now()
-            and not self.sband_queue.empty()
-            and not self.sband_lock
-        ):
+        if self.sband.can_send_now() and not self.sband_queue.empty() and not self.sband_lock:
             self._send_queued()
 
     def try_send_sband(self, message: bytes) -> None:
@@ -495,7 +491,7 @@ class SbandRadio(Radio):
         status: ODVariable,
         timeout: ODVariable,
         should_enable: ODVariable,
-        _sdr_rnode: ObjectDictionary
+        _sdr_rnode: ObjectDictionary,
     ):
         """Initialization."""
         super().__init__()
@@ -533,7 +529,7 @@ class SbandRadio(Radio):
         # would be really nice if python had switch statements.
         if self._state == 0:
             self._off()
-        elif self._state == 1: # Turn on the sband.
+        elif self._state == 1:  # Turn on the sband.
             self._boot()
         elif self._state == 2:
             self._on_idle()
@@ -595,7 +591,7 @@ class SbandRadio(Radio):
         self._sdr_thread.send_read("schedule_data", "data_frames_sent")
         info = self._sdr_thread.send_read("schedule_data", "data_backlog_frames")
         # logger.info(f"send_timer: {self._send_timer}, monotonic: {monotonic()}")
-        if info[1] and info[0] == 0: # self._send_timer < monotonic():
+        if info[1] and info[0] == 0:  # self._send_timer < monotonic():
             time.sleep(2)  # give it time to finish the purge?
             self._reset()
             self._state = 2
@@ -613,7 +609,7 @@ class SbandRadio(Radio):
         self._sdr_event.clear()
 
         self._node_mgr.disable("sdr")
-        time.sleep(2) # give the nodemanager time to mark it as off before state 0 kills it again.
+        time.sleep(2)  # give the nodemanager time to mark it as off before state 0 kills it again.
         self._state = 0
 
     def _fault(self) -> None:
@@ -638,11 +634,7 @@ class SbandRadio(Radio):
         samples = self._sdr_thread.send_read("tx_settings", "samples_per_symbol")
         if samples[1] and (samples[0] != self.SET_SAMPLES):
             logger.info(f"Setting sdr samples per symbol to {self.SET_SAMPLES} from {samples}")
-            self._sdr_thread.send_write(
-                "tx_settings",
-                "samples_per_symbol",
-                self.SET_SAMPLES
-            )
+            self._sdr_thread.send_write("tx_settings", "samples_per_symbol", self.SET_SAMPLES)
         elif not samples[1]:
             self._state = 0xFF
             logger.error("Sband SDR driver failed during _configure in samples per symbol")
@@ -650,11 +642,7 @@ class SbandRadio(Radio):
         sample_rate = self._sdr_thread.send_read("tx_settings", "sampling_rate")
         if sample_rate[1] and (sample_rate[0] != self.SET_RATE):
             logger.info(f"Setting sdr sample_rate to {self.SET_RATE} from {sample_rate}")
-            self._sdr_thread.send_write(
-                "tx_settings",
-                "sampling_rate",
-                self.SET_RATE
-            )
+            self._sdr_thread.send_write("tx_settings", "sampling_rate", self.SET_RATE)
         elif not sample_rate[1]:
             self._state = 0xFF
             logger.error("Sband SDR driver failed during _configure in sample rate")
@@ -686,8 +674,8 @@ class SbandRadio(Radio):
         Send the commands to being downlinking and start the timer for when we should send again
         """
         self._state = 3
-        baud = self.SET_RATE / (self.SET_SAMPLES / 2) # should be 675000 with the flight config
-        duration = self._frames_to_send * 1275 * 8 / baud + 1 # SDR uses fixed 1275B frames.
+        baud = self.SET_RATE / (self.SET_SAMPLES / 2)  # should be 675000 with the flight config
+        duration = self._frames_to_send * 1275 * 8 / baud + 1  # SDR uses fixed 1275B frames.
         # We add a second to the duration so that there aren't any issues with state switching.
 
         # self._sdr_thread.send_write("sdr_power", None, 1)
@@ -739,6 +727,7 @@ class SbandRadio(Radio):
         self._od_status.value = self._state
         return self._state
 
+
 ### TODO: ISSUES WITH THE PPP LINK:
 ### No windowed write, so we'll be slower
 ### SendWrite's type conversion doesn't work well.
@@ -749,6 +738,7 @@ class SdrThread(Thread):
     Interaction should be handled by calling one of the "send" functions. PDOs will be handled
     automatically.
     """
+
     BUFFER_LEN = 4096
     PERIODIC_RECEIVING_ADDR = ("", 5601)
     OUTGOING_ADDR = ("10.0.42.2", 5600)
@@ -760,7 +750,7 @@ class SdrThread(Thread):
         self._sdr_receive_socket = None
         self._sdr_send_socket = None
         self._sdr_sessionid = None
-        self._seq_num = 0 # resets every time we start the sdr.
+        self._seq_num = 0  # resets every time we start the sdr.
 
         self._ppp_proc = None
 
@@ -855,9 +845,7 @@ class SdrThread(Thread):
         self._sdr_send_socket.sendto(outgoing.encode(), self.OUTGOING_ADDR)
 
     def send_read(
-        self,
-        index: int | str,
-        subindex: int | str | None
+        self, index: int | str, subindex: int | str | None
     ) -> [str | float | bytes | bool | int, bool]:
         """Function to send an sdo read over ppp. Blocks until the return is recieved."""
         index, subindex = self.condition_addr(index, subindex)
@@ -913,7 +901,7 @@ class SdrThread(Thread):
         self,
         index: int | str,
         subindex: int | str | None,
-        value: str | float | bytes | bytearray | bool
+        value: str | float | bytes | bytearray | bool,
     ) -> bool:
         """Function to send an sdo read over ppp. Blocks until the return is recieved."""
         index, subindex = self.condition_addr(index, subindex)
@@ -974,25 +962,27 @@ class SdrThread(Thread):
     #     """Function to send an sdo read over ppp. Blocks until the return is recieved."""
 
     def _activate_pppd(self):
-        self._ppp_proc = subprocess.Popen([
-            "/usr/sbin/pppd",
-            "nodetach",
-            "nocrtscts",
-            "nolock",
-            "noauth",
-            "maxfail",
-            "0",
-            "persist",
-            "10.0.42.1:10.0.42.2",
-            "passive",
-            "local",
-            "noproxyarp",
-            "/dev/ttyS5",
-            "921600",
-        ])
+        self._ppp_proc = subprocess.Popen(
+            [
+                "/usr/sbin/pppd",
+                "nodetach",
+                "nocrtscts",
+                "nolock",
+                "noauth",
+                "maxfail",
+                "0",
+                "persist",
+                "10.0.42.1:10.0.42.2",
+                "passive",
+                "local",
+                "noproxyarp",
+                "/dev/ttyS5",
+                "921600",
+            ]
+        )
         logger.info("started ppp process.")
 
-    def condition_addr (self, index: int | str, subindex: int | str | None) -> (int, int):
+    def condition_addr(self, index: int | str, subindex: int | str | None) -> (int, int):
         """Takes in an index and subindex pair, makes sure that they're in the right format."""
         if subindex is None or (type(subindex) is int and subindex == 0):
             new_index = self.node.od_db["sdr"][index].index

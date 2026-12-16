@@ -25,12 +25,7 @@ class ChannelRouterService(Service):
     valid frames into the appropriate queue.
     """
 
-    def __init__(
-        self,
-        radios_service:
-        RadiosService,
-        cop_service:CopManagerService
-    ):
+    def __init__(self, radios_service: RadiosService, cop_service: CopManagerService):
         super().__init__()
         self._radios_service = radios_service
         self._cop_service = cop_service

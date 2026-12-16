@@ -52,7 +52,7 @@ class EdlCommandShell(Cmd):
         downlink_port: int,
         hmac_key: bytes,
         seq_num: int,
-        scid: int
+        scid: int,
     ):
         super().__init__()
 
