@@ -73,8 +73,9 @@ class PayloadService(Service):
         self._sdr_sband_downlink = self.node.od["sdr_ctrl"]["sband_downlink"]
 
         bat_1_rec = self.node.od["battery_1"]
-        self._vbatt_bp1_obj = bat_1_rec["pack_1_vbatt"]
-        self._vbatt_bp2_obj = bat_1_rec["pack_2_vbatt"]
+        bat_2_rec = self.node.od["battery_2"]
+        self._vbatt_b1_obj = bat_1_rec["pack_1_vbatt"]
+        self._vbatt_b2_obj = bat_2_rec["pack_1_vbatt"]
 
         self._downlink_handler = None
 
@@ -127,8 +128,6 @@ class PayloadService(Service):
         if self._downlink_handler is not None:
             self.node.add_sdo_callbacks("payload_ctrl", "downlink_now", None, self.downlink_now)
 
-        if self._vbatt_bp1_obj.value < 2000 and self._vbatt_bp2_obj.value < 2000:
-            logger.error("Battery is not giving coherent data!")
 
     def __del__(self) -> None:
         if self._downlink_thread is not None and self._downlink_thread.is_alive():
@@ -146,6 +145,7 @@ class PayloadService(Service):
             except Exception as e:
                 logger.error(f"Payload handler got error: {e}")
                 self._payload_handler = None
+                self._state.value = 0xFD
         else:
             time.sleep(2)
 
@@ -159,15 +159,15 @@ class PayloadService(Service):
     def power_low(self):
         """Returns true if the battery is below the low threshold"""
         return (
-            self._vbatt_bp1_obj.value < self.BAT_LEVEL_LOW
-            and self._vbatt_bp2_obj.value < self.BAT_LEVEL_LOW
+            self._vbatt_b1_obj.value < self.BAT_LEVEL_LOW
+            and self._vbatt_b2_obj.value < self.BAT_LEVEL_LOW
         )
 
     def power_high(self):
         """Returns true if the battery is above the high threshold"""
         return (
-            self._vbatt_bp1_obj.value > self.BAT_LEVEL_HIGH
-            and self._vbatt_bp2_obj.value > self.BAT_LEVEL_HIGH
+            self._vbatt_b1_obj.value > self.BAT_LEVEL_HIGH
+            and self._vbatt_b2_obj.value > self.BAT_LEVEL_HIGH
         )
 
     def downlink_now(self, val: bool):
@@ -412,7 +412,7 @@ class OsirisHandler:
             self._shutdown()
         if state_val == 5:
             self._powersave()
-        if state_val == 0xFE or state_val == 0xFF:
+        if state_val >= 0xF0:
             pass
         self._last_state_val = state_val
         time.sleep(1)
@@ -445,18 +445,18 @@ class OsirisHandler:
             time.sleep(1)
             return
 
-        if self.bootup_state == 0:  # turn on the powerswitch, Oxco, wait 3 minutes for warming.
+        if self._bootup_state == 0:  # turn on the powerswitch, Oxco, wait 3 minutes for warming.
             self._sdo_write_value(0x4000, None, 1)
             self._sdo_write_value(0x4001, 0x1, 1)
             self._timeout = 180
-        elif self.bootup_state == 1:  # turn on the septentrio. Allow 15 sec to boot and lock.
+        elif self._bootup_state == 1:  # turn on the septentrio. Allow 15 sec to boot and lock.
             self._sdo_write_value(0x4001, 0x2, 1)
             self._timeout = 15
-        elif self.bootup_state == 2:  # turn on the LNA, Picozed.
+        elif self._bootup_state == 2:  # turn on the LNA, Picozed.
             self._sdo_write_value(0x4001, 0x4, 1)
             self._sdo_write_value(0x4001, 0x3, 1)
             self._timeout = 5
-        elif self.bootup_state == 3:
+        elif self._bootup_state == 3:
             self._activate_pppd()
             self._state.value = 3
 
