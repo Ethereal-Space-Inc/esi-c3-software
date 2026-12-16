@@ -580,6 +580,12 @@ class MockChannelRouterService(ChannelRouterService):
     def __del__(self):
         pass
 
+    def on_start(self) -> None:
+        pass
+
+    def on_loop(self) -> None:
+        pass
+
     def request_downlink_route(self, vcid: EdlVcid) -> SimpleQueue[bytes]:
         if vcid == 0:
             return self.downlink_edl

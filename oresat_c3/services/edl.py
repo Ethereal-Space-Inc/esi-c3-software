@@ -70,12 +70,12 @@ class EdlService(Service):
             EdlVcid.FILE_TRANSFER
         )
         self._payload_file_downlink: SimpleQueue[bytes] = (
-            channel_router_service.request_downlink_route(  # noqa: E501
+            channel_router_service.request_downlink_route(
                 EdlVcid.PAYLOAD_FILE_DOWNLINK
             )
         )
         self._payload_file_uplink: SimpleQueue[TransferFrame] = (
-            channel_router_service.request_uplink_route(  # noqa: E501
+            channel_router_service.request_uplink_route(
                 EdlVcid.PAYLOAD_FILE_DOWNLINK
             )
         )
