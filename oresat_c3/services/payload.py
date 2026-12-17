@@ -442,20 +442,22 @@ class OsirisHandler:
         """
         if self._timeout > 0:
             self._timeout -= 1
-            time.sleep(1)
             return
 
         if self._bootup_state == 0:  # turn on the powerswitch, Oxco, wait 3 minutes for warming.
-            self._sdo_write_value(0x4000, None, 1)
+            self._sdo_write_value(0x4000, 0, 1)
             self._sdo_write_value(0x4001, 0x1, 1)
             self._timeout = 180
+            self._bootup_state = 1
         elif self._bootup_state == 1:  # turn on the septentrio. Allow 15 sec to boot and lock.
             self._sdo_write_value(0x4001, 0x2, 1)
             self._timeout = 15
+            self._bootup_state = 2
         elif self._bootup_state == 2:  # turn on the LNA, Picozed.
             self._sdo_write_value(0x4001, 0x4, 1)
             self._sdo_write_value(0x4001, 0x3, 1)
             self._timeout = 5
+            self._bootup_state = 3
         elif self._bootup_state == 3:
             self._activate_pppd()
             self._state.value = 3
@@ -525,30 +527,30 @@ class OsirisHandler:
         while True:
             try:
                 value = self._node.sdo_read("science_card", index, subindex)
+                return value
             except SdoError as e:
                 logger.error(f"failed to send sdo command to science card: {e}")
                 tries += 1
                 if tries > 2:
                     return -1
                 time.sleep(1)
-        return value
 
     def _sdo_write_value(self, index: int, subindex: int, value: int) -> bool:
-        """Everything that we're reading is unsigned, so -1 indicates failure."""
+        """Tries to write to the science card in a robust manner. False indicates failure."""
         if subindex == 0:
             subindex = None
 
         tries = 0
         while True:
             try:
-                value = self._node.sdo_write("science_card", index, subindex, value)
+                self._node.sdo_write("science_card", index, subindex, value)
+                return True
             except SdoError as e:
                 logger.error(f"failed to send sdo command to science card: {e}")
                 tries += 1
                 if tries > 2:
                     return False
                 time.sleep(1)
-        return True
 
     def _send_file_to_picozed(self) -> None:
         filename = self._file_register.value
