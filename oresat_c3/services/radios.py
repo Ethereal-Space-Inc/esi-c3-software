@@ -131,6 +131,7 @@ class RadiosService(Service):
         if not self.uhf.is_rf_ok():
             logger.error("tot okay was low, resetting radios")
             self.uhf.rf_reset()
+            self.node.daemons["uhf"].restart()
             # FIXME: Add OD TOT counter
 
         # lBandOk = self.lband.is_rf_ok()
