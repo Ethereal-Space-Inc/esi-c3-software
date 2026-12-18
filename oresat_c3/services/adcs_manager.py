@@ -24,7 +24,13 @@ from typing_extensions import Concatenate, ParamSpec
 
 from ..subsystems.adcs import guidance_functions as guid
 from ..subsystems.adcs import quaternion as quat
-from ..subsystems.adcs.config import ControlMode, GainMode, GuidanceMode, PointingReference, ADCSSubsystem
+from ..subsystems.adcs.config import (
+    ADCSSubsystem,
+    ControlMode,
+    GainMode,
+    GuidanceMode,
+    PointingReference,
+)
 from ..subsystems.adcs.discrete_state_space import get_gain_matrix
 from ..subsystems.adcs.kalman_filter import MEKF
 
@@ -96,6 +102,7 @@ CONTROL_MODE_REQS = {
     ControlMode.DETUMBLE: [ADCSSubsystem.MAG_CARD],
     ControlMode.RW_POINTING: [ADCSSubsystem.STAR_TRACKER, ADCSSubsystem.REACTION_WHEELS],
 }
+
 
 class ADCSManager(Service):
     def __init__(self) -> None:
@@ -246,7 +253,7 @@ class ADCSManager(Service):
 
         self.active_subsystems = []
         self.request_subsystem_change = False
-        
+
         self.node.add_sdo_callbacks("adcs_manager", "control_mode", None, self._update_control_mode)
 
         # used for tracking mode to set static ground target with GPS coordinates in ECEF
@@ -327,7 +334,7 @@ class ADCSManager(Service):
     def _configure_subsystems(self) -> None:
         """Setup or teardown subsystems for a given control mode"""
         logger.info("Configuring subsystems")
-        # for all required subsystems, 
+        # for all required subsystems,
         to_enable = CONTROL_MODE_REQS[ControlMode(self.control_mode.value)]
 
         if self.active_subsystems is None:
@@ -367,7 +374,9 @@ class ADCSManager(Service):
         pass
 
     def _update_control_mode(self, value: int) -> None:
-        logger.info(f"ADCS Control Mode changing: {self.control_mode.name} -> {ControlMode(value).name}")
+        logger.info(
+            f"ADCS Control Mode changing: {self.control_mode.name} -> {ControlMode(value).name}"
+        )
         self.control_mode.value = value
         self.request_subsystem_change = True
 
@@ -463,7 +472,7 @@ class ADCSManager(Service):
 
         # Attempt to send commands to all magnetorquers.
         logger.debug(
-            f"About to send the following currents to the magnetorquers: {desired_current} uA ( {desired_current*1e-6} A)"
+            f"About to send the following currents to the magnetorquers: {desired_current} uA"
         )
         try:
             logger.debug("Sending command to x-magnetorquer...")
@@ -689,7 +698,7 @@ class ADCSManager(Service):
                 and np.linalg.norm(omega) < self.detumble_norm_threshold
             ):
                 if np.linalg.norm(omega) == 0.0:
-                    logger.warning("Gyroscope values are exactly zero, waiting for nonzero values that satisfy")
+                    logger.warning("Gyroscope values are exactly zero, checking again...")
                     self.sleep(1)
                     return
                 logger.info(f"DETUMBLE Control Mode satisfied with omega values of {omega}.")
@@ -1052,7 +1061,7 @@ class ADCSManager(Service):
         omega_rad_s = self._sensor_data["adcs"].data.gyro * np.pi / 180000
         logger.debug(f"Rad/s: {omega_rad_s}")
         return omega_rad_s
- 
+
     def get_magnetometer_data(self) -> np.ndarray:
         """Get field strength data from the magnetometers, in Teslas.
 
@@ -1079,7 +1088,7 @@ class ADCSManager(Service):
         # pos_z_magnetometer_2_*
         # min_z_magnetometer_1_*
         # min_z_magnetometer_2_*
-        # for TR19 the minus z-cap data is put in pos z-cap 
+        # for TR19 the minus z-cap data is put in pos z-cap
         # because of resistor node ids
         # additionally the sensor is placed wrong
         # conversion:
@@ -1095,7 +1104,7 @@ class ADCSManager(Service):
         logger.debug(f"Average magnetic field vector in body frame (milligauss): {avg}")
         avg *= 1e-7  # convert milligauss -> Tesla
         logger.debug(f"Average magnetic field vector in body frame (Tesla): {avg}")
-        logger.debug(f"Average magnetic field vector in body frame (nT): {avg*1e6}")
+        logger.debug(f"Average magnetic field vector in body frame (nT): {avg * 1e6}")
         return avg
 
     def get_sensor_data(
