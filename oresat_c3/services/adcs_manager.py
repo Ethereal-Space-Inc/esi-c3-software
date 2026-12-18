@@ -447,7 +447,9 @@ class ADCSManager(Service):
         logger.debug(f"The pointing reference is {self.pointing_reference.value}")
 
         if self.control_mode.value == ControlMode.IDLE:
-            self.sleep_ms(30e3)
+            self.get_magnetometer_data()
+            logger.warning("REMOVE BEFORE FLIGHT")
+            self.sleep(1)
             return
 
         if (
@@ -987,8 +989,30 @@ class ADCSManager(Service):
                     for dim in ("x", "y", "z")
                 ]
                 field_vectors.append(np.array(vec))
-        avg = sum(np.array(field_vectors)) / len(field_vectors)
+        # TODO
+        # WARNING
+        # field vectors are in the following order:
+        # pos_z_magnetometer_1_*
+        # pos_z_magnetometer_2_*
+        # min_z_magnetometer_1_*
+        # min_z_magnetometer_2_*
+        # for TR19 the minus z-cap data is put in pos z-cap 
+        # because of resistor node ids
+        # additionally the sensor is placed wrong
+        # conversion:
+        # pos z mag 1: x_body = -x_sensor
+        # pos z mag 2: y_body = -y_sensor
+        # min z is simply not used
+        logger.debug(f"Original magnetometer sensor values: {field_vectors}")
+        pos_z_1_body = [-field_vectors[0][0], field_vectors[0][1], field_vectors[0][2]]
+        pos_z_2_body = [field_vectors[1][0], -field_vectors[1][1], field_vectors[1][2]]
+        field_vectors_body = np.array([pos_z_1_body, pos_z_2_body])
+        logger.debug(f"Magnetometer vectors in body frame: {str(field_vectors_body).strip()}")
+        avg = sum(field_vectors_body) / len(field_vectors_body)
+        logger.debug(f"Average magnetic field vector in body frame (milligauss): {avg}")
         avg *= 1e-7  # convert milligauss -> Tesla
+        logger.debug(f"Average magnetic field vector in body frame (Tesla): {avg}")
+        logger.debug(f"Average magnetic field vector in body frame (nT): {avg*1e6}")
         return avg
 
     def get_sensor_data(
