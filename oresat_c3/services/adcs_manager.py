@@ -514,9 +514,8 @@ class ADCSManager(Service):
             self.request_subsystem_change = False
 
         if self.control_mode.value == ControlMode.IDLE:
-            logger.debug("IDLE mode, sleeping for 300 seconds.")
-            logger.warning("FIX BEFORE FLIGHT, return iteration duration to 5 minutes (300s).")
-            self.sleep(1)
+            logger.debug("IDLE mode, sleeping for 60 seconds.")
+            self.sleep(60)
             return
 
         if (
