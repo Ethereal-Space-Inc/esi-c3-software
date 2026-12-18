@@ -220,7 +220,7 @@ class ADCSManager(Service):
         # enforced via a dipole software saturation
         # [Equation] amps = dipole / (permeability * windings * area) = dipole * mag_constants
 
-        self.mag_constants = 1e-6 * np.array(
+        self.mag_constants = 1e6 * np.array(
             [
                 1 / (K_rod * rod_windings * rod_area),
                 1 / (K_rod * rod_windings * rod_area),
