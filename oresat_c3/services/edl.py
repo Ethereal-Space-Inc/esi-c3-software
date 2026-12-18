@@ -34,7 +34,7 @@ from ..protocols.edl_command import (
 )
 from ..protocols.edl_packet import SRC_DEST_UNICLOGS, EdlPacket, EdlPacketError, EdlVcid
 from ..protocols.sdls import SdlsInvalidHmacError
-from ..subsystems.rtc import set_rtc_time, set_system_time_to_rtc_time
+from ..subsystems.rtc import set_rtc_time, set_system_time_to_rtc_time, get_rtc_id
 from .beacon import BeaconService
 from .channel_router import ChannelRouterService
 from .node_flasher import NodeFlasherService
@@ -424,7 +424,7 @@ class EdlService(Service):
         elif request.code == EdlCommandCode.RTC_SET_TIME:
             ts = request.args[0]
             logger.info(f"EDL setting the RTC time to {ts}")
-            ret = set_rtc_time(ts)
+            ret = set_rtc_time(ts, get_rtc_id())
             ret = ret and set_system_time_to_rtc_time()
         elif request.code == EdlCommandCode.TIME_SYNC:
             logger.info("EDL sending time sync TPDO")

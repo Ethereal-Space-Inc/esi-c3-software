@@ -134,7 +134,7 @@ def watchdog():
 def main():
     """OreSat C3 app main."""
 
-    set_system_time_to_rtc_time()
+    #set_system_time_to_rtc_time()
 
     path = os.path.dirname(os.path.abspath(__file__))
 

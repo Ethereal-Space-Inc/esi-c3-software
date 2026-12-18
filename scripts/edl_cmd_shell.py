@@ -97,7 +97,7 @@ class EdlCommandShell(Cmd):
                 bypass = req.bypass_flag == BypassSequenceControlFlag.EXPEDITED_QOS
                 frame = make_frame(
                     payload=req.tfdf,
-                    self=self._scid,
+                    scid=self._scid,
                     vcid=EdlVcid.C3_COMMAND,
                     src_dest=SRC_DEST_ORESAT,
                     hmac_key=self._hmac_key,
