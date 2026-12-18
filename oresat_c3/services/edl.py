@@ -114,7 +114,7 @@ class EdlService(Service):
             self._cfdp_source_handler.get_seq_num,
             self._cfdp_source_handler.set_seq_num,
         )
-        logger.info(f"starting edl using scid {self._scid.value.to_bytes(2).decode('utf-8')}")
+        logger.info(f"starting edl using scid {hex(self._scid.value)}")
 
     def __del__(self) -> None:
         # redefinition of the service destructor to handle the cfdp threads
@@ -304,9 +304,12 @@ class EdlService(Service):
             logger.error("receieved CFDP pdu intended for unknown destination!")
 
     def on_loop(self):
-        self._process_command()
-        self._process_cfdp()
-        self._process_payload_cfdp()
+        try:
+            self._process_command()
+            self._process_cfdp()
+            self._process_payload_cfdp()
+        except Exception as e:
+            logger.error(f"Got error in EDL's onloop: {e}")
         self.sleep_ms(50)
 
     def _run_cmd(self, request: EdlCommandRequest) -> EdlCommandResponse:

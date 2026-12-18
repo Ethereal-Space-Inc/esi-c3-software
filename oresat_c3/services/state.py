@@ -74,6 +74,8 @@ class StateService(Service):
         self._last_tx_enable_obj = tx_control_rec["last_enable_timestamp"]
         self._last_edl_obj = edl_rec["last_timestamp"]
         self._edl_timeout_obj = edl_rec["timeout"]
+        if time() < self._last_edl_obj.value:
+            self._last_edl_obj.value = 0
 
         if "battery_1" in self.node._od_db.keys():
             bat_1_rec = self.node.od["battery_1"]
@@ -342,9 +344,13 @@ class StateService(Service):
             if obj.data_type == canopen.objectdictionary.DOMAIN:
                 continue
 
-            if obj.name.startswith("crypto_key") or obj.name.startswith("scid"):
+            if obj.name.startswith("crypto_key"):
                 raw = obj.value
                 raw_len = len(obj.default)
+                self._fram.write(offset, raw)
+            elif obj.name.startswith("scid"):
+                raw = obj.encode_raw(obj.value)
+                raw_len = len(raw)
                 self._fram.write(offset, raw)
             else:
                 raw = obj.encode_raw(obj.value)

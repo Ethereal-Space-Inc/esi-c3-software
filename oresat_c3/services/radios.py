@@ -580,6 +580,16 @@ class SbandRadio(Radio):
         """Recieve frames from other services. Once a timeout occurs or a the
         radios.force_sband_send() function is called, create a new timeout for the sband actually
         downlinking the sent information."""
+        state = self._sdr_thread.send_read("sdr_status", None)
+        if state[1] and state[0] != 2:
+            if state[0] == 4:
+                self._state = 0xFF
+                logger.error("sdr moved into state error when trying to set power on.")
+            return
+        elif not state[1]:
+            logger.error("ppp read failed.")
+            return
+
         if self._last_frame + 1 < monotonic() and self._frames_to_send != 0:
             self.send_data_now()
 
@@ -649,15 +659,6 @@ class SbandRadio(Radio):
             logger.error("Sband SDR driver failed during _configure in sample rate")
 
         self._sdr_thread.send_write("sdr_power", None, 1)
-
-        state = self._sdr_thread.send_read("sdr_status", None)
-        while state[0] != 2:
-            if not state[1]:
-                logger.error("ppp read failed.")
-            state = self._sdr_thread.send_read("sdr_status", None)
-            if state[0] == 4:
-                self._state = 0xFF
-                logger.error("sdr moved into state error when trying to set power on.")
 
     def _reset(self):
         """send the commands to turn off the Transmitter and let the S-Band take more data."""
