@@ -501,6 +501,12 @@ class ADCSManager(Service):
 
         return False
 
+    def on_stop(self) -> None:
+        # if stopped, go into IDLE mode
+        self.control_mode.value = ControlMode.IDLE.value
+        # configuring for IDLE mode will turn off all subsystems
+        self._configure_subsystems()
+
     def on_loop(self) -> None:
         if self.request_subsystem_change:
             # configure subsystems before taking action based on control mode
