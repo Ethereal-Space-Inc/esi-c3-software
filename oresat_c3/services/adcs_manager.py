@@ -24,7 +24,7 @@ from typing_extensions import Concatenate, ParamSpec
 
 from ..subsystems.adcs import guidance_functions as guid
 from ..subsystems.adcs import quaternion as quat
-from ..subsystems.adcs.config import ControlMode, GainMode, GuidanceMode, PointingReference
+from ..subsystems.adcs.config import ControlMode, GainMode, GuidanceMode, PointingReference, ADCSSubsystem
 from ..subsystems.adcs.discrete_state_space import get_gain_matrix
 from ..subsystems.adcs.kalman_filter import MEKF
 
@@ -90,12 +90,23 @@ def adcs_callback(
     return decorator
 
 
+# needed subsystems for given control modes
+CONTROL_MODE_REQS = {
+    ControlMode.IDLE: [],
+    ControlMode.DETUMBLE: [ADCSSubsystem.MAG_CARD],
+    ControlMode.RW_POINTING: [ADCSSubsystem.STAR_TRACKER, ADCSSubsystem.REACTION_WHEELS],
+}
+
 class ADCSManager(Service):
     def __init__(self) -> None:
         super().__init__()
         self.control_mode: ODVariable | None = None
         self.guidance_mode: ODVariable | None = None
         self.pointing_reference: ODVariable | None = None
+
+        self.active_subsystems: list[ADCSSubsystem] | None = None
+        self.request_subsystem_change: bool | None = None
+
         self.ECEF_target: np.ndarray = np.zeros(3)
 
         self.update_time: ODVariable | None = None
@@ -232,6 +243,12 @@ class ADCSManager(Service):
         self.control_mode = self.node.od["adcs_manager"]["control_mode"]
         self.guidance_mode = self.node.od["adcs_manager"]["mode"]
         self.pointing_reference = self.node.od["adcs_manager"]["pointing_reference"]
+
+        self.active_subsystems = []
+        self.request_subsystem_change = False
+        
+        self.node.add_sdo_callbacks("adcs_manager", "control_mode", None, self._update_control_mode)
+
         # used for tracking mode to set static ground target with GPS coordinates in ECEF
         self.node.add_sdo_callbacks("adcs_manager", "target_lat", None, self._update_ecef_target)
         self.node.add_sdo_callbacks("adcs_manager", "target_lon", None, self._update_ecef_target)
@@ -306,6 +323,53 @@ class ADCSManager(Service):
         # reset filter states for next maneuver
         self.EKF.reset(q, omega, init_time)
         self.filter_initialized = True
+
+    def _configure_subsystems(self) -> None:
+        """Setup or teardown subsystems for a given control mode"""
+        logger.info("Configuring subsystems")
+        # for all required subsystems, 
+        to_enable = CONTROL_MODE_REQS[ControlMode(self.control_mode.value)]
+
+        if self.active_subsystems is None:
+            logger.warning("List of active subsystems is not initialized!")
+
+        for subsystem in to_enable:
+            if subsystem not in self.active_subsystems:
+                # enable the subsystem
+                self.active_subsystems.append(subsystem)
+
+        for subsystem in self.active_subsystems:
+            if subsystem not in to_enable:
+                # disable the subsystem
+                if subsystem.value == ADCSSubsystem.MAG_CARD.value:
+                    logger.warning("Disabling mag card.")
+                    # turn off all magnetorquers
+                    try:
+                        # zero out magnetorquers
+                        self._command_magnetorquer_current(np.array([0, 0, 0]))
+                        # TODO: turn off mag card
+                        logger.info("Successfully disabled mag card")
+                        # remove subsystem from list of active subsystems
+                        self.active_subsystems = [
+                            ii for ii in self.active_subsystems if ii != ADCSSubsystem.MAG_CARD
+                        ]
+                    except Exception as e:
+                        logger.warning("Done trying to disable mag card")
+                        logger.warning(e)
+
+                if subsystem.value == ADCSSubsystem.STAR_TRACKER.value:
+                    logger.warning("Disabling star tracker.")
+                    pass
+                if subsystem.value == ADCSSubsystem.REACTION_WHEELS.value:
+                    logger.warning("Disabling reaction wheels.")
+                    # stop all reaction wheels
+                    pass
+        pass
+
+    def _update_control_mode(self, value: int) -> None:
+        logger.info(f"ADCS Control Mode changing: {self.control_mode.name} -> {ControlMode(value).name}")
+        self.control_mode.value = value
+        self.request_subsystem_change = True
 
     def _update_sat_inertia(self, value: bytes) -> None:
         jxx, jxy, jxz, jyx, jyy, jyz, jzx, jzy, jzz = struct.unpack(">fffffffff", value)
@@ -399,7 +463,7 @@ class ADCSManager(Service):
 
         # Attempt to send commands to all magnetorquers.
         logger.debug(
-            f"About to send the following currents to the magnetorquers: {desired_current}"
+            f"About to send the following currents to the magnetorquers: {desired_current} uA ( {desired_current*1e-6} A)"
         )
         try:
             logger.debug("Sending command to x-magnetorquer...")
@@ -438,17 +502,14 @@ class ADCSManager(Service):
         return False
 
     def on_loop(self) -> None:
-        logger.info("Start of loop on ADCSManager.")
-
-        # TODO: check if the modes have been updated externally
-
-        logger.debug(f"The control mode is {self.control_mode.value}")
-        logger.debug(f"The guidance mode is {self.guidance_mode.value}")
-        logger.debug(f"The pointing reference is {self.pointing_reference.value}")
+        if self.request_subsystem_change:
+            # configure subsystems before taking action based on control mode
+            self._configure_subsystems()
+            self.request_subsystem_change = False
 
         if self.control_mode.value == ControlMode.IDLE:
-            self.get_magnetometer_data()
-            logger.warning("REMOVE BEFORE FLIGHT")
+            logger.debug("IDLE mode, sleeping for 300 seconds.")
+            logger.warning("FIX BEFORE FLIGHT, return iteration duration to 5 minutes (300s).")
             self.sleep(1)
             return
 
@@ -669,6 +730,7 @@ class ADCSManager(Service):
                 self.control_mode.value = ControlMode.THERMAL_REORIENT.value
                 # reset filter as it hasn't been used since reaction wheels last
                 self.initialize_filter()
+            self.sleep(1)
 
         elif self.control_mode.value == ControlMode.THERMAL_SPINUP:
             # spin up about satellite's z-axis using magnetorquer

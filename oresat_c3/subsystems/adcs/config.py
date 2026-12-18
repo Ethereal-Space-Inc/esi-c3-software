@@ -28,3 +28,8 @@ class GainMode(Enum):
     STANDARD = 0
     TRANSIENT = 1
     FINE_POINTING = 2
+
+class ADCSSubsystem(IntEnum):
+    MAG_CARD = 0
+    STAR_TRACKER = 1
+    REACTION_WHEELS = 2
