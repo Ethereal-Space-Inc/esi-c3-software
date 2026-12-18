@@ -317,7 +317,7 @@ class ADCSManager(Service):
             logger.error("Incorrect sensor data type")
             self.sleep_ms(5000)
             return
-        omega = imu_data.gyro
+        omega = self.get_omega_rad_s()
         q = self._sensor_data["star_tracker_1"].data.orientation
         init_time = time()
         # reset filter states for next maneuver
@@ -532,7 +532,7 @@ class ADCSManager(Service):
                 self.sleep_ms(5000)
                 return
 
-            omega = imu_data.gyro
+            omega = self.get_omega_rad_s()
             star_tracker_output = self._sensor_data["star_tracker_1"]
             if (
                 star_tracker_output
@@ -571,7 +571,7 @@ class ADCSManager(Service):
             logger.error("Incorrect sensor data type")
             self.sleep(5)
             return
-        omega = imu_data.gyro
+        omega = self.get_omega_rad_s()
 
         if self.control_mode.value != ControlMode.DETUMBLE:
             # TODO: change this logic so this code block does not need
@@ -1033,14 +1033,26 @@ class ADCSManager(Service):
             # v1.0 Mag cards report in milli-degrees per second
             # Object dictionary currently assumes it is in deg/s
             # Desired unit is rad/s
-            buf.data.gyro[0] = value * np.pi / 180000
+            # For now use `get_omega_rad_s` for the correct units
+            buf.data.gyro[0] = value
         elif subindex == "gyroscope_yaw_rate":
-            buf.data.gyro[1] = value * np.pi / 180000
+            buf.data.gyro[1] = value
         elif subindex == "gyroscope_roll_rate":
-            buf.data.gyro[2] = value * np.pi / 180000
+            buf.data.gyro[2] = value
         else:
             logger.error("Received invalid IMU subindex")
 
+    def get_omega_rad_s(self) -> np.ndarray:
+        # FIXME: unit mismatch,
+        # v1.0 Mag cards report in milli-degrees per second
+        # Object dictionary currently assumes it is in deg/s
+        # Desired unit is rad/s
+        logger.debug("Converting gyroscope from millidegrees to rad/s")
+        logger.debug(f"Original: {self._sensor_data['adcs'].data.gyro}")
+        omega_rad_s = self._sensor_data["adcs"].data.gyro * np.pi / 180000
+        logger.debug(f"Rad/s: {omega_rad_s}")
+        return omega_rad_s
+ 
     def get_magnetometer_data(self) -> np.ndarray:
         """Get field strength data from the magnetometers, in Teslas.
 
