@@ -683,6 +683,10 @@ class ADCSManager(Service):
                 self.control_mode.value == ControlMode.DETUMBLE
                 and np.linalg.norm(omega) < self.detumble_norm_threshold
             ):
+                if np.linalg.norm(omega) == 0.0:
+                    logger.warning("Gyroscope values are exactly zero, waiting for nonzero values that satisfy")
+                    self.sleep(1)
+                    return
                 logger.info(f"DETUMBLE Control Mode satisfied with omega values of {omega}.")
                 logger.debug("Attempting to set magnetorquer currents to zero...")
                 success = self._command_magnetorquer_current(desired_current=np.array([0, 0, 0]))
