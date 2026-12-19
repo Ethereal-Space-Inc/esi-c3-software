@@ -92,6 +92,7 @@ class TestState(unittest.TestCase):
         self.assertFalse("adcs" in self.service._sensor_data_buffer)
         self.assertEqual(self.service._sensor_data["adcs"].data.gyro[1], -0.03)
 
+    @unittest.skip("Magnetometer sensors are not placed correctly")
     def test_magnetometer_data(self):
         import numpy as np
 
