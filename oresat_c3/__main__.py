@@ -134,7 +134,7 @@ def watchdog():
 def main():
     """OreSat C3 app main."""
 
-    set_system_time_to_rtc_time()
+    #set_system_time_to_rtc_time()
 
     path = os.path.dirname(os.path.abspath(__file__))
 
@@ -156,6 +156,7 @@ def main():
 
     # The C3 needs a special OreSatFileCache that can speak CFDP
     app.node._fwrite_cache = CacheStore(app.node.fwrite_cache.dir)  # pylint: disable=W0212
+    app.node._fread_cache = CacheStore(app.node.fread_cache.dir)  # pylint: disable=W0212
 
     app.od["versions"]["sw_version"].value = __version__
 
@@ -171,7 +172,9 @@ def main():
     )
     adcs_mgr_service = ADCSManager()
     mdb_service = MissionDatabaseService(node_mgr_service)
-    payload_service = PayloadService(node_mgr_service, config.mission, mock_hw == "all")
+    payload_service = PayloadService(
+        radios_service, edl_service, node_mgr_service, config.mission, mock_hw
+    )
 
     app.add_service(state_service)  # add state first to restore state from F-RAM
     app.add_service(radios_service)

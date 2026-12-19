@@ -6,17 +6,19 @@ Handles interfacing with the radio driver daemon.
 
 import socket
 import struct
+import subprocess
 import time
-from math import ceil
 from queue import SimpleQueue
+from threading import Event, Thread
 from time import monotonic
 
-from canopen.objectdictionary import ODVariable
+from canopen.objectdictionary import ObjectDictionary, ODVariable
 from canopen.sdo.exceptions import SdoError
 from gpiod.line import Value
 from olaf import MasterNode, Service, logger
 
 from ..drivers.si41xx import Si41xx, Si41xxIfdiv
+from ..protocols.ppp_datagram import ppp_opcode, pppDatagram, pppDatagramError
 from ..subsystems._gpio import request_gpio_input, request_gpio_output
 from .node_manager import NodeManagerService
 
@@ -47,11 +49,11 @@ class RadiosService(Service):
         self.enable_uhf = False
         if mock_hw:
             self.uhf = Radio()
-            self.lband = Radio()
+            # self.lband = Radio()
         else:
             self._radio_enable_gpio = request_gpio_output("/dev/gpiochip1", 22, "RADIO_ENABLE")
             self.uhf = UHFRadio()
-            self.lband = Radio()
+            # self.lband = Radio()
 
         self.recv_queue: SimpleQueue[bytes] = SimpleQueue()
         self._node_mgr = node_mgr
@@ -65,15 +67,15 @@ class RadiosService(Service):
         if not self._mock_hw:
             self._radio_enable_gpio.set_value(self._radio_enable_gpio.offsets[0], Value.ACTIVE)
             time.sleep(0.1)
-        self.node.add_daemon("lband")
+        # self.node.add_daemon("lband")
         self.node.add_daemon("uhf")
 
         logger.info("enabling uhf radio")
         self.uhf.enable()
-        logger.info("enabling lband radio")
-        self.lband.enable()
+        # logger.info("enabling lband radio")
+        # self.lband.enable()
 
-        self.node.od["lband"]["synth_relock_count"].value = self.lband.rf_reset_count
+        self.node.od["lband"]["synth_relock_count"].value = 0
 
         # FIXME: add an OD for UHF TOT clear count
 
@@ -100,17 +102,27 @@ class RadiosService(Service):
 
         if not self._mock_hw:
             self.node.daemons["uhf"].start()
-            self.node.daemons["lband"].start()
+            # self.node.daemons["lband"].start()
 
         self._sband_downlink = self.node.od["sdr_ctrl"]["sband_downlink"]
         self._sband_enable = self.node.od["sdr_ctrl"]["should_enable"]
         self._sband_timeout = self.node.od["sdr_ctrl"]["enable_timeout"]
         self._sband_status = self.node.od["sdr_ctrl"]["status"]
         self.node.add_sdo_callbacks("sdr_ctrl", "should_enable", None, self._sband_should_enable_cb)
+        self.node.add_sdo_callbacks("sdr_ctrl", "reset", None, self._sband_reset_cb)
+
+        self.sband_lock = False
 
         if "sdr" in self.node._od_db:  # not self._mock_hw and
             logger.info("creating sband radio class")
-            self.sband = SbandRadio(self.node, self._node_mgr, self._sband_status)
+            self.sband = SbandRadio(
+                self.node,
+                self._node_mgr,
+                self._sband_status,
+                self._sband_timeout,
+                self._sband_enable,
+                self.node.remote_nodes["sdr"],
+            )
         else:
             self.sband = None
 
@@ -119,18 +131,18 @@ class RadiosService(Service):
         if not self.uhf.is_rf_ok():
             logger.error("tot okay was low, resetting radios")
             self.uhf.rf_reset()
+            self.node.daemons["uhf"].restart()
             # FIXME: Add OD TOT counter
 
-        lBandOk = self.lband.is_rf_ok()
-        self.node.od["lband"]["synth_lock"].value = lBandOk
+        # lBandOk = self.lband.is_rf_ok()
+        # self.node.od["lband"]["synth_lock"].value = lBandOk
 
-        if not lBandOk:
-            logger.error("si41xx unlocked, resetting lband synth")
-            self.lband.rf_reset()
-            self.node.od["lband"]["synth_relock_count"].value = self.lband.rf_reset_count
+        # if not lBandOk:
+        #     logger.error("si41xx unlocked, resetting lband synth")
+        #     self.lband.rf_reset()
+        #     self.node.od["lband"]["synth_relock_count"].value = self.lband.rf_reset_count
 
-        if self.sband is not None and (self._sband_enable.value or self.sband.state != 0):
-            self._handle_sband()
+        self._handle_sband()
 
         if recv := self._recv_edl_request():
             self.recv_queue.put(recv)
@@ -149,7 +161,7 @@ class RadiosService(Service):
         """Power down radios and stop daemons."""
         logger.info("disabling radios")
         if not self._mock_hw:
-            self.node.daemons["lband"].stop()
+            # self.node.daemons["lband"].stop()
             self.node.daemons["uhf"].stop()
 
         self._beacon_downlink_socket.close()
@@ -161,8 +173,8 @@ class RadiosService(Service):
         logger.info("disabling uhf radio")
         self.uhf.disable()
 
-        logger.info("disabling lband radio")
-        self.lband.disable()
+        # logger.info("disabling lband radio")
+        # self.lband.disable()
 
         logger.info("disabling radio power domain")
         if not self._mock_hw:
@@ -177,7 +189,7 @@ class RadiosService(Service):
         message : bytes
             The message to send as a byte string.
         """
-        if self._downlink_through_sband():
+        if self.downlink_through_sband():
             self.try_send_sband(message)
             logger.debug(f"Sent EDL downlink packet through sband: {message.hex(sep=' ')}")
         else:
@@ -198,7 +210,7 @@ class RadiosService(Service):
             The beacon to beacon.
         """
 
-        if self._downlink_through_sband():
+        if self.downlink_through_sband():
             self.try_send_sband(message)
             logger.debug(f"Sent beacon downlink packet through sband: {message.hex(sep=' ')}")
         else:
@@ -227,8 +239,7 @@ class RadiosService(Service):
         return message
 
     #### SBAND HANDLING
-
-    def _downlink_through_sband(self) -> bool:
+    def downlink_through_sband(self) -> bool:
         """Can/should we downlink through the sband?"""
         if self.sband is None:
             return False
@@ -238,70 +249,40 @@ class RadiosService(Service):
         """Turns on or off the sband (if it exists) based on passed value"""
         if self.sband is None:
             return
+        self.sband.state_machine()
         if value:
-            logger.info("Started Sband bootup process.")
-            self.sband.enable()
-            self._sband_timeout_timestamp = monotonic() + self._sband_timeout.value
+            logger.info("Started S band SDR bootup process.")
         else:
-            self.sband.disable()
-            self._sband_timeout_timestamp = 0
-            logger.info("Disabled Sband")
+            logger.info("Disabled S band SDR")
+
+    def _sband_reset_cb(self, value: bool) -> None:
+        """Turns on or off the sband (if it exists) based on passed value"""
+        if self.sband is None:
+            return
+        self.sband.rf_reset()
 
     def _handle_sband(self) -> None:
         """Don't like this function. Should work for now."""
         if self.sband is None:
             return
+        self.sband.state_machine()
 
-        if not self._sband_enable.value and self.sband._state:
-            self._sband_enable.value = False
-            # I don't think this will auto call the enable callback. TODO: confirm this.
-            self._sband_should_enable_cb(False)
-            return
-
-        if self._sband_enable.value and not self.sband.is_rf_ok():
-            if self.sband.state == 0xFF:
-                self._sband_enable.value = False
-                # I don't think this will auto call the enable callback. TODO: confirm this.
-                self._sband_should_enable_cb(False)
-                return
-            self.sband.enable()
-
-        if self._sband_timeout_timestamp < monotonic():
-            logger.info("Sband timeout reached.")
-            self._sband_enable.value = False
-            # I don't think this will auto call the enable callback. TODO: confirm this.
-            self._sband_should_enable_cb(False)
-            return
-        # this function has 3 instances of code reuse. Bad. That should be fixed.
-
-        if (
-            self._sband_ready_at < monotonic()
-            and not self.sband_queue.empty()
-            and not self.sband_lock
-        ):
+        if self.sband.can_send_now() and not self.sband_queue.empty() and not self.sband_lock:
             self._send_queued()
-
-        # if we have sent frames to the sdr and it has been 1 second since the last frame, downlink.
-        if self._sband_send_time > 0 and self.last_frame + 1 > monotonic():
-            self.force_sband_send()
-
-    def force_sband_send(self) -> None:
-        """Send the cmd to start sending data, and compute the time after which we will be done"""
-        self.sband.send_queued_messages()
-        self._sband_ready_at = monotonic() + self._sband_send_time
-        self._sband_send_time = 0
 
     def try_send_sband(self, message: bytes) -> None:
         """
         Function to try to send bytes to sband. If the sband is currently busy, send the bytes to
         the queue instead.
         """
-        if self._sband_ready_at > monotonic():
+        if not self.sband.can_send_now():
+            logger.debug("putting frame for sband in queue.")
             self.sband_queue.put(message)
         else:
             ### BAD. SHOULD TIMEOUT.
             while self.sband_lock:
                 time.sleep(0.033)
+            logger.debug("sending frame to sband directly.")
             if not self.sband_queue.empty():
                 self._send_queued()
             self._send_on_sband(message)
@@ -314,39 +295,28 @@ class RadiosService(Service):
         if self.sband is None:
             return
         try:
-            sband_rnode = self.node.remote_nodes["sdr"]
-            with sband_rnode.sdo['tx_data'].open(
-                'wb', size=len(message), block_transfer=True
-            ) as outfile:
-                outfile.write(message)
-                self._add_sband_time(len(message))
-                self.last_frame = monotonic()
+            self.sband.send_frame(message)
         except SdoError as e:
             logger.error(f"failed to send data to sband: {e}")
-
-    def _add_sband_time(self, msg_len: int) -> None:
-        """
-        Computes and adds the est time that the sband will take to finish.
-        SDR sends fixed size frames with payload size ~1097 octets. We will be using data rate
-        675000 spSec / 2 spSym, so 675000 bps.
-        """
-        if msg_len < 1097:
-            self._sband_send_time += 1275 / 675000
-        else:
-            frames = ceil(msg_len / 1097)
-            self._sband_send_time += frames * (1275 / 675000)
 
     def _send_queued(self) -> None:
         self.sband_lock = True
         try:
             while not self.sband_queue.empty():
                 frame = self.sband_queue.get()
-                self._send_on_sband(frame)
+                self.sband.send_frame(frame)
+                logger.debug(f"sent queued frame to sband. remaining: {self.sband_queue.qsize}")
         except Exception as e:
             self.sband_lock = False
             self.sband_queue.queue.clear()
             logger.error(f"failed to send all elements of the sband queue: {e}")
         self.sband_lock = False
+
+    def force_sband_send(self):
+        self.sband.send_data_now()
+
+    def sdr_ready(self) -> bool:
+        return self.sband.is_rf_ok()
 
 
 class Radio:
@@ -496,6 +466,9 @@ class UHFRadio(Radio):
         self._uhf_tot_clear_gpio.set_value(self._uhf_tot_clear_gpio.offsets[0], Value.INACTIVE)
 
 
+# issues with the sband downlink;
+# doesn't handle the 4MB cache size on the S-band.
+# should probably be cleaned up.
 class SbandRadio(Radio):
     # self.state pseudoenum:
     # 0: off
@@ -505,111 +478,246 @@ class SbandRadio(Radio):
     # 4: graceful shutdown.
     # 255: error.
 
-    SDO_FAULT_LIMIT = 5  # number of failed sdos before going to 0xFF state.
+    # The desired samples per second and sample rate for the SBand.
+    SET_SAMPLES = 2
+    SET_RATE = 675000
+    MARGIN = 2
 
-    def __init__(self, node: MasterNode, node_mgr: NodeManagerService, status: ODVariable):
-        """Request gpio."""
+    PPP_TIMEOUT = 1
+
+    def __init__(
+        self,
+        node: MasterNode,
+        node_mgr: NodeManagerService,
+        status: ODVariable,
+        timeout: ODVariable,
+        should_enable: ODVariable,
+        _sdr_rnode: ObjectDictionary,
+    ):
+        """Initialization."""
         super().__init__()
         self._node = node
         self._node_mgr = node_mgr
         self._state = 0
         self._od_status = status
+        self._od_timeout = timeout
+        self._od_should_enable = should_enable
+        self._sdr_rnode = _sdr_rnode
 
-    def enable(self) -> None:
-        """State machine for the bootup process."""
+        self.sdr_pwr = 0
+        self._timeout_start_time = 0
+        self._send_timer = monotonic()
+        self._frames_to_send = 0
+        self._last_frame = 0
+
+        self._sdr_thread = None
+        self._ppp_seqnum = 0
+        self._sdr_event = Event()
+        self._sdr_event.clear()
+
+    def __del__(self):
+        if self._sdr_thread is not None:
+            self._sdr_event.set()
+            time.sleep(0.1)
+            self._sdr_thread.kill()
+
+    def state_machine(self):
+        """State machine for the Sband. States are defined above."""
+        if not self._od_should_enable.value and self._state != 0:
+            self._state = 4
+
+        self._od_status.value = self._state
+        # would be really nice if python had switch statements.
         if self._state == 0:
+            self._off()
+        elif self._state == 1:  # Turn on the sband.
+            self._boot()
+        elif self._state == 2:
+            self._on_idle()
+        elif self._state == 3:
+            self._on_active()
+        elif self._state == 4:
+            self._disable()
+        elif self._state == 0xFF:
+            self._fault()
+
+    # State machine functions
+    def _off(self):
+        """If the sdr is on, turn it off"""
+        if self._od_should_enable.value:
+            self._state = 1
+
+        node_status = self._node_mgr.node_status("sdr")
+        if node_status != 0 and node_status != 0xFF and node_status != 4:
+            logger.info("Turning off SDR due to state 0.")
+            self._sdr_thread.send_write("tx_send_cache", None, 0)
+            self._sdr_thread.send_write("sdr_power", None, 0)
+            self._node_mgr.disable("sdr")
+
+    def _boot(self):
+        """turns on the sband until it heartbeats and has been configured"""
+        node_status = self._node_mgr.node_status("sdr")
+        logger.debug(f"nodemgr status of sdr: {node_status}.")
+        if node_status == 0:
             logger.debug("telling nodemgr to turn on sdr.")
             self._node_mgr.enable("sdr")
+            self._timeout_start_time = monotonic()
+            if self._sdr_thread is None:
+                self._sdr_thread = SdrThread(self._node, self._sdr_event)
+                self._sdr_thread.start()
             self._state = 1
-            self._sdo_fault = 0
-
-        elif self._state == 1:
-            node_status = self._node_mgr.node_status("sdr")
-            logger.debug(f"nodemgr status of sdr: {node_status}.")
-            if node_status == 2:  # The sdr is powered on.
-                self._send_start_cmd()
-                self._state = 2
-            elif node_status == 0xFF:  # dead
-                self._state = 0xFF
-                self.status.value = self._state
-                self.disable()
-                logger.warning("sband handler was told that sdr is dead.")
-
-        elif self._state == 2:
-            val = self._get_sdr_status()
-            if val == 0:
-                logger.info("resending power on cmd to sdr.")
-                self._send_start_cmd()
-            elif val == 2:
-                self._state = 3
-            elif val == 0xFF:
-                self._state = 0xFF
-                self.status.value = self._state
-                self.disable()
-                logger.warning("sband handler sdoread error from sdr.")
-
-        else:
-            logger.warning(f"Sband radio enable called with invalid state: {self._state}.")
+        elif node_status == 2:  # The sdr is powered on. Configure and move to state 2.
+            self._reset()
+            self._configure()
+            self._state = 2
+        elif node_status == 0xFF:  # dead
+            self.disable()
             self._state = 0xFF
+            self.status.value = self._state
+            logger.warning("sband handler was told that sdr is dead.")
 
-        time.sleep(0.25)
+    def _on_idle(self):
+        """Recieve frames from other services. Once a timeout occurs or a the
+        radios.force_sband_send() function is called, create a new timeout for the sband actually
+        downlinking the sent information."""
+        state = self._sdr_thread.send_read("sdr_status", None)
+        if state[1] and state[0] != 2:
+            if state[0] == 4:
+                self._state = 0xFF
+                logger.error("sdr moved into state error when trying to set power on.")
+            return
+        elif not state[1]:
+            logger.error("ppp read failed.")
+            return
 
-    def disable(self) -> None:
-        self._state = 4
-        self._sdo_fault = 0
-        self._shutdown()
+        if self._last_frame + 1 < monotonic() and self._frames_to_send != 0:
+            self.send_data_now()
+
+        if self._timeout_start_time + self._od_timeout.value < monotonic():
+            self._od_should_enable.value = False
+            self._state = 4
+
+    def _on_active(self):
+        """Wait for the send timer to run out."""
+        self._sdr_thread.send_read("schedule_data", "data_frames_sent")
+        info = self._sdr_thread.send_read("schedule_data", "data_backlog_frames")
+        # logger.info(f"send_timer: {self._send_timer}, monotonic: {monotonic()}")
+        if info[1] and info[0] == 0:  # self._send_timer < monotonic():
+            time.sleep(2)  # give it time to finish the purge?
+            self._reset()
+            self._state = 2
+
+    def _disable(self) -> None:
+        """Turn off the sband."""
+        logger.info("Shutting down s-band gracefully")
+        if self._sdr_thread is not None:
+            self._sdr_thread.send_write("tx_send_cache", None, 0)
+            self._sdr_thread.send_write("sdr_power", None, 0)
+
+            self._sdr_event.set()
+            self._sdr_thread.join()
+            self._sdr_thread = None
+        self._sdr_event.clear()
+
+        self._node_mgr.disable("sdr")
+        time.sleep(2)  # give the nodemanager time to mark it as off before state 0 kills it again.
         self._state = 0
 
-    def _shutdown(self) -> None:
-        self._send_stop_cmd()
-        time.sleep(5)
-        self._node_mgr.disable("sdr")
+    def _fault(self) -> None:
+        """Turn off the sband. Do not move from state 0xFF unless reset."""
+        node_status = self._node_mgr.node_status("sdr")
+        if node_status != 0 and node_status != 0xFF and node_status != 4:
+            logger.info("Turning off SDR due to state 0xFF.")
+            self._node_mgr.disable("sdr")
 
-    # fault tolerant sdo functions.
-    def _send_start_cmd(self) -> None:
-        try:
-            self._node.sdo_write("sdr", "sdr_power", None, 1)
-        except SdoError as e:
-            logger.error(f"failed to send sdo power on cmd to SDR: {e}")
-            self._sdo_fault += 1
-            if self._sdo_fault >= self.SDO_FAULT_LIMIT:
-                self._state = 0xFF
+    # Helper functions to run several SDO commands in series.
+    def _configure(self):
+        """
+        Sets the configuration in the SDR.
+        If it fails, keep trying until we reach a limt or wesucceed.
+        """
+        # self._node.sdo_write("sdr", "tx_settings", "scrambler_enabled", 0)
+        # self._node.sdo_write("sdr", "tx_settings", "idle_enabled", 0)
+        # self._node.sdo_write("sdr", "tx_settings", "rs_enabled", 1)
 
-    def _send_stop_cmd(self) -> None:
-        try:
-            self._node.sdo_write("sdr", "sdr_power", None, 0)
-        except SdoError as e:
-            logger.error(f"failed to send sdo power off cmd to SDR: {e}")
-            self._sdo_fault += 1
-            if self._sdo_fault >= self.SDO_FAULT_LIMIT:
-                self._state = 0xFF
+        # setup the connection.
 
-    def _get_sdr_status(self) -> int:
-        try:
-            val = self._node.sdo_read("sdr", "sdr_status", None)
-        except SdoError as e:
-            logger.error(f"failed to get sdr status: {e}")
-            self._sdo_fault += 1
-            if self._sdo_fault >= self.SDO_FAULT_LIMIT:
-                self._state = 0xFF
-            val = 0
-        return val
+        samples = self._sdr_thread.send_read("tx_settings", "samples_per_symbol")
+        if samples[1] and (samples[0] != self.SET_SAMPLES):
+            logger.info(f"Setting sdr samples per symbol to {self.SET_SAMPLES} from {samples}")
+            self._sdr_thread.send_write("tx_settings", "samples_per_symbol", self.SET_SAMPLES)
+        elif not samples[1]:
+            self._state = 0xFF
+            logger.error("Sband SDR driver failed during _configure in samples per symbol")
 
-    def send_queued_messages(self) -> int:
-        """The sband needs us to send a 1 to 0x400B before it begins downlinking data"""
-        try:
-            self._node.sdo_write("sdr", "tx_send_cache", None, 1)
-        except SdoError as e:
-            logger.error(f"failed to get sdr status: {e}")
-            self._sdo_fault += 1
-            if self._sdo_fault >= self.SDO_FAULT_LIMIT:
-                self._state = 0xFF
+        sample_rate = self._sdr_thread.send_read("tx_settings", "sampling_rate")
+        if sample_rate[1] and (sample_rate[0] != self.SET_RATE):
+            logger.info(f"Setting sdr sample_rate to {self.SET_RATE} from {sample_rate}")
+            self._sdr_thread.send_write("tx_settings", "sampling_rate", self.SET_RATE)
+        elif not sample_rate[1]:
+            self._state = 0xFF
+            logger.error("Sband SDR driver failed during _configure in sample rate")
+
+        self._sdr_thread.send_write("sdr_power", None, 1)
+
+    def _reset(self):
+        """send the commands to turn off the Transmitter and let the S-Band take more data."""
+        succeeded = True
+        succeeded and self._sdr_thread.send_write("sdr_power", None, 0)
+        self.sdr_pwr = 0
+        self._frames_to_send = 0
+        if not succeeded:
+            self._state = 0xFF
+            logger.error("Sband SDR driver failed during _reset")
+        logger.info("reset state of sdr.")
+
+    def send_data_now(self):
+        """
+        Send the commands to being downlinking and start the timer for when we should send again
+        """
+        self._state = 3
+        baud = self.SET_RATE / (self.SET_SAMPLES / 2)  # should be 675000 with the flight config
+        duration = self._frames_to_send * 1275 * 8 / baud + 1  # SDR uses fixed 1275B frames.
+        # We add a second to the duration so that there aren't any issues with state switching.
+
+        # self._sdr_thread.send_write("sdr_power", None, 1)
+
+        # state = self._sdr_thread.send_read("sdr_status", None)
+        # while state[0] != 2:
+        #     if not state[1]:
+        #         logger.error("ppp read failed.")
+        #     state = self._sdr_thread.send_read("sdr_status", None)
+        #     if state[0] == 4:
+        #         self._state = 0xFF
+        #         logger.error("sdr moved into state error when trying to set power on.")
+
+        self._sdr_thread.send_write("tx_send_cache", None, 1)
+
+        self._send_timer = monotonic() + duration + self.MARGIN + 10
+        logger.info(f"send_timer: {self._send_timer}, monotonic: {monotonic()}")
+
+    # customer facing interaction functions
+    def send_frame(self, payload):
+        """Just calls the private function."""
+
+        self._sdr_thread.send_write("tx_speedy_transfer", None, payload)
+        self._last_frame = monotonic()
+        self._frames_to_send += 1
+
+    def can_send_now(self):
+        """Used to determine if we should queue or send immediately"""
+        return self._state == 2
 
     def is_rf_ok(self) -> bool:
+        """Used to determine if we should try to use the sband (see can_send_now for how.)"""
         self._od_status.value = self._state
-        return self._state == 3
+        return self._state == 2 or self._state == 3
 
     def rf_reset(self) -> None:
+        """Turns off the sdr, clears the state, and restarts the boot process."""
+        self._node_mgr.disable("sdr")
+        time.sleep(5)
+        self._state = 1
         self._rf_reset_count += 1
 
     @property
@@ -618,4 +726,271 @@ class SbandRadio(Radio):
 
     @property
     def state(self):
+        self._od_status.value = self._state
         return self._state
+
+
+### TODO: ISSUES WITH THE PPP LINK:
+### No windowed write, so we'll be slower
+### SendWrite's type conversion doesn't work well.
+class SdrThread(Thread):
+    """
+    Thread for managing the communication with the sdr.
+
+    Interaction should be handled by calling one of the "send" functions. PDOs will be handled
+    automatically.
+    """
+
+    BUFFER_LEN = 4096
+    PERIODIC_RECEIVING_ADDR = ("", 5601)
+    OUTGOING_ADDR = ("10.0.42.2", 5600)
+
+    def __init__(self, node: MasterNode, stop_event: Event):
+        super().__init__()
+        self.node = node
+        self.stop_event = stop_event
+        self._sdr_receive_socket = None
+        self._sdr_send_socket = None
+        self._sdr_sessionid = None
+        self._seq_num = 0  # resets every time we start the sdr.
+
+        self._ppp_proc = None
+
+    def __del__(self):
+        if self._sdr_receive_socket is not None:
+            self._sdr_receive_socket.close()
+        if self._sdr_send_socket is not None:
+            self._sdr_send_socket.close()
+
+        if self._ppp_proc is not None:
+            self._ppp_proc.kill()
+            self._ppp_proc = None
+
+    def run(self):
+        """Check the sockets and handle things."""
+        self._activate_pppd()
+
+        self._sdr_receive_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self._sdr_receive_socket.bind(self.PERIODIC_RECEIVING_ADDR)
+        self._sdr_receive_socket.settimeout(0.02)
+
+        self._sdr_send_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+
+        while True:
+            if self.stop_event.is_set():
+                logger.info("Shutting down SdrThread")
+                break
+
+            try:
+                message = self._sdr_receive_socket.recv(self.BUFFER_LEN)
+            except socket.timeout:
+                message = None
+            logger.warning(f"got message {message}")
+            if message is not None:
+                try:
+                    datagram = pppDatagram.decode(message)
+                except pppDatagramError as e:
+                    logger.warning(f"got problematic datagram from sdr: {e}")
+                else:
+                    self.route_datagram(datagram)
+            else:
+                time.sleep(0.1)
+
+        logger.info("stopping SDR")
+
+        self.stop_event.clear()
+
+        self._sdr_receive_socket.close()
+        self._sdr_send_socket.close()
+        self._sdr_receive_socket = None
+        self._sdr_send_socket = None
+
+        self._ppp_proc.kill()
+        self._ppp_proc = None
+
+    def route_datagram(self, datagram: pppDatagram) -> None:
+        if datagram.opcode == ppp_opcode.TPDO:
+            self.handle_tpdo(datagram)
+        elif datagram.opcode == ppp_opcode.RPDO:
+            # notify and ignore.
+            logger.error(f"rpdo recieved from sdr: {datagram.payload.hex()}")
+        elif datagram.opcode == ppp_opcode.HEARTBEAT:
+            self.handle_heartbeat(datagram)
+        else:
+            logger.warning(
+                f"sdrthread routing got unknown datagram! \
+                opcode: {datagram.opcode.hex()}, \
+                payload: {datagram.payload.hex()}"
+            )
+
+    def handle_tpdo(self, datagram: pppDatagram) -> None:
+        """Takes in a pdo, handles filling the values."""
+        fields = datagram.get_tpdo_vals()
+        if fields is None:
+            logger.error(f"recieved invalid TPDO datagram with number: {datagram.payload[0]}")
+            return
+        for index, subindex, value in fields:
+            self.node.od[index][subindex].value = value
+
+    def handle_heartbeat(self, datagram: pppDatagram) -> None:
+        """Just handles the heartbeat"""
+        if (info := datagram.get_heartbeat_info()) is not None:
+            # hardcoded nodeid. bad. should fix.
+            self.node._on_heartbeat(0x75C, info[0:1], time.time())  # fuck python's byte handling.
+            if self._sdr_sessionid != info[2]:
+                logger.info(f"New session from sdr detected: {info[2]}")
+                self._sdr_sessionid = info[2]
+        # self.send_heartbeat()
+
+    def send_heartbeat(self) -> None:
+        outgoing = pppDatagram.make_heartbeat(self._seq_num)
+        self._sdr_send_socket.sendto(outgoing.encode(), self.OUTGOING_ADDR)
+
+    def send_read(
+        self, index: int | str, subindex: int | str | None
+    ) -> [str | float | bytes | bool | int, bool]:
+        """Function to send an sdo read over ppp. Blocks until the return is recieved."""
+        index, subindex = self.condition_addr(index, subindex)
+
+        # send the datagram
+        outgoing = pppDatagram.make_read_datagram(self._seq_num, index, subindex)
+        self._sdr_send_socket.sendto(outgoing.encode(), self.OUTGOING_ADDR)
+        logger.info(f"sending read datagram: {outgoing.encode().hex()}")
+        send_time = monotonic()
+        retries = 0
+
+        while True:
+            if send_time + 1 < monotonic():
+                logger.info(f"sending read datagram: {outgoing.encode().hex()}")
+                self._sdr_send_socket.sendto(outgoing.encode(), self.OUTGOING_ADDR)
+                send_time = monotonic()
+                retries += 1
+                if retries >= 2:
+                    break
+
+            try:
+                message, _src = self._sdr_send_socket.recvfrom(self.BUFFER_LEN)
+            except socket.timeout:
+                message = None
+            else:
+                try:
+                    logger.info(f"recieved message in response: {message.hex()}")
+                    datagram = pppDatagram.decode(message)
+                except pppDatagramError as e:
+                    logger.warning(f"got problematic datagram from sdr: {e}")
+                else:
+                    if datagram.opcode != ppp_opcode.READ_RSP:
+                        self.route_datagram(datagram)
+                        continue
+                    if datagram.check_abort():
+                        logger.error(f"{datagram.get_abort_code()}")
+                        continue
+                    if datagram.seq_num == self._seq_num:
+                        self._seq_num += 1
+                        data = datagram.get_data()
+                        if subindex != 0:
+                            data = self.node.od_db["sdr"][index][subindex].decode_raw(data)
+                            logger.debug(f"read value from sdr {hex(index)},{hex(subindex)}:{data}")
+                        else:
+                            data = self.node.od_db["sdr"][index].decode_raw(data)
+                            logger.debug(f"read value from sdr {hex(index)},0x00:{data}")
+                        return [data, True]
+        logger.warning(f"sdr failed to read. seq_num: {self._seq_num}")
+        self._seq_num += 1
+        return [0, False]
+
+    def send_write(
+        self,
+        index: int | str,
+        subindex: int | str | None,
+        value: str | float | bytes | bytearray | bool,
+    ) -> bool:
+        """Function to send an sdo read over ppp. Blocks until the return is recieved."""
+        index, subindex = self.condition_addr(index, subindex)
+
+        # send the datagram
+        bytes_types = [bytes, bytearray]
+        if type(value) not in bytes_types:
+            value_b = value.to_bytes()
+        elif type(value) is bytearray:
+            value_b = bytes(value)
+        else:
+            value_b = value
+        outgoing = pppDatagram.make_write_datagram(self._seq_num, index, subindex, value_b)
+        logger.info(f"sending write datagram: {outgoing.encode().hex()}")
+        self._sdr_send_socket.sendto(outgoing.encode(), self.OUTGOING_ADDR)
+        send_time = monotonic()
+        retries = 0
+
+        while True:
+            if send_time + 1 < monotonic():
+                self._sdr_send_socket.sendto(outgoing.encode(), self.OUTGOING_ADDR)
+                logger.info(f"sending write datagram: {outgoing.encode().hex()}")
+                send_time = monotonic()
+                retries += 1
+                if retries == 2:
+                    break
+
+            try:
+                message, _src = self._sdr_send_socket.recvfrom(self.BUFFER_LEN)
+            except socket.timeout:
+                message = None
+            else:
+                try:
+                    logger.info(f"recieved message in response: {message.hex()}")
+                    datagram = pppDatagram.decode(message)
+                except pppDatagramError as e:
+                    logger.warning(f"got problematic datagram from sdr: {e}")
+                else:
+                    if datagram.opcode != ppp_opcode.WRITE_RSP:
+                        logger.info(f"message irrelevant, routing: {message.hex()}")
+                        self.route_datagram(datagram)
+                        continue
+                    if datagram.check_abort():
+                        logger.error(f"{datagram.get_abort_code()}")
+                        continue
+                    if datagram.seq_num == self._seq_num:
+                        if subindex != 0:
+                            logger.debug(f"wrote value to sdr {hex(index)},{hex(subindex)}")
+                        else:
+                            logger.debug(f"wrote value to sdr {hex(index)}, 0x00")
+                        self._seq_num += 1
+                        return True
+        logger.warning(f"sdr failed to write. seq_num: {self._seq_num}")
+        self._seq_num += 1
+        return False
+
+    # def send_write_window(self, values: list[str | float | bytes | bool]) -> None:
+    #     """Function to send an sdo read over ppp. Blocks until the return is recieved."""
+
+    def _activate_pppd(self):
+        self._ppp_proc = subprocess.Popen(
+            [
+                "/usr/sbin/pppd",
+                "nodetach",
+                "nocrtscts",
+                "nolock",
+                "noauth",
+                "maxfail",
+                "0",
+                "persist",
+                "10.0.42.1:10.0.42.2",
+                "passive",
+                "local",
+                "noproxyarp",
+                "/dev/ttyS5",
+                "921600",
+            ]
+        )
+        logger.info("started ppp process.")
+
+    def condition_addr(self, index: int | str, subindex: int | str | None) -> (int, int):
+        """Takes in an index and subindex pair, makes sure that they're in the right format."""
+        if subindex is None or (type(subindex) is int and subindex == 0):
+            new_index = self.node.od_db["sdr"][index].index
+            new_subindex = 0
+            return new_index, new_subindex
+        else:
+            new_index = self.node.od_db["sdr"][index][subindex].index
+            new_subindex = self.node.od_db["sdr"][index][subindex].subindex
+            return new_index, new_subindex

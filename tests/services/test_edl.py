@@ -35,6 +35,7 @@ from oresat_c3.services.node_manager import NodeManagerService
 from oresat_c3.subsystems.opd import OpdNodeState, OpdState
 
 HMAC = bytes(32)
+SCID = 0x4F53
 
 
 class NodeHeartbeatInfo(NamedTuple):
@@ -45,12 +46,12 @@ class NodeHeartbeatInfo(NamedTuple):
 
 def make_cmd(cmd: EdlCommandCode, values: tuple, q: SimpleQueue) -> TransferFrame:
     payload = EdlCommandRequest(cmd, values).pack()
-    frame = make_frame(payload, 0, 1, hmac_key=HMAC)
+    frame = make_frame(payload, SCID, 0, 1, hmac_key=HMAC)
     q.put(frame)
 
 
 def to_response(resp_raw: bytes) -> EdlCommandResponse:
-    return EdlPacket.from_frame(unpack_frame(resp_raw), HMAC).payload
+    return EdlPacket.from_frame(unpack_frame(resp_raw, SCID), HMAC).payload
 
 
 class TestEdl(unittest.TestCase):
@@ -61,6 +62,7 @@ class TestEdl(unittest.TestCase):
         self.od = config.od_db["c3"]
         network = CanNetwork("virtual", "vcan0")
         self.node = MockMasterNode(network, self.od, config.od_db)
+        self.od["edl"]["scid"].value = SCID
 
         self.mock_node_mgr = MockNodeManagerService()
         self.beacon = MockBeaconService()
@@ -577,6 +579,12 @@ class MockChannelRouterService(ChannelRouterService):
         self.downlink_cfdp = SimpleQueue()
 
     def __del__(self):
+        pass
+
+    def on_start(self) -> None:
+        pass
+
+    def on_loop(self) -> None:
         pass
 
     def request_downlink_route(self, vcid: EdlVcid) -> SimpleQueue[bytes]:

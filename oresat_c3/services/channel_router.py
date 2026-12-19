@@ -33,13 +33,20 @@ class ChannelRouterService(Service):
         self._downlink_routes: dict[EdlVcid, SimpleQueue[bytes]] = {}
         self._last_clcw_time = 0.0
 
+    def on_start(self):
+        edl_rec = self.node.od["edl"]
+        self._scid = edl_rec["scid"]
+
     def on_loop(self) -> None:
-        for dl in self._downlink_routes.values():
+        for vcid, dl in self._downlink_routes.items():
             while True:
                 try:
                     msg = dl.get_nowait()
-                    self._radios_service.send_edl_response(msg)
-                except Empty:  # noqa: PERF203
+                    if vcid == EdlVcid.PAYLOAD_FILE_DOWNLINK:
+                        self._radios_service.try_send_sband(msg)
+                    else:
+                        self._radios_service.send_edl_response(msg)
+                except Empty:
                     break
 
         if self.node.od["status"].value == C3State.EDL:
@@ -48,6 +55,7 @@ class ChannelRouterService(Service):
                 for clcw in self._get_all_clcw():
                     frame = make_frame(
                         payload=bytes(1),
+                        scid=self._scid.value,
                         vcid=EdlVcid.IDLE,
                         src_dest=SourceOrDestField.SOURCE,
                         control_word=clcw.pack(),
@@ -63,7 +71,7 @@ class ChannelRouterService(Service):
             return
 
         try:
-            frame = unpack_frame(message)
+            frame = unpack_frame(message, self._scid.value)
             vcid = frame.header.vcid
             if vcid in self._uplink_routes:
                 self._uplink_routes[vcid].put_nowait(frame)

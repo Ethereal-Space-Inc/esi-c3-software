@@ -1,6 +1,7 @@
 """'EDL Service"""
 
 from queue import Empty, SimpleQueue
+from threading import Event
 from time import time
 from typing import Any, Optional, Union
 
@@ -33,7 +34,7 @@ from ..protocols.edl_command import (
 )
 from ..protocols.edl_packet import SRC_DEST_UNICLOGS, EdlPacket, EdlPacketError, EdlVcid
 from ..protocols.sdls import SdlsInvalidHmacError
-from ..subsystems.rtc import set_rtc_time, set_system_time_to_rtc_time
+from ..subsystems.rtc import set_rtc_time, set_system_time_to_rtc_time, get_rtc_id
 from .beacon import BeaconService
 from .channel_router import ChannelRouterService
 from .node_flasher import NodeFlasherService
@@ -68,6 +69,12 @@ class EdlService(Service):
         self._file_uplink: SimpleQueue[TransferFrame] = channel_router_service.request_uplink_route(
             EdlVcid.FILE_TRANSFER
         )
+        self._payload_file_downlink: SimpleQueue[bytes] = (
+            channel_router_service.request_downlink_route(EdlVcid.PAYLOAD_FILE_DOWNLINK)
+        )
+        self._payload_file_uplink: SimpleQueue[TransferFrame] = (
+            channel_router_service.request_uplink_route(EdlVcid.PAYLOAD_FILE_DOWNLINK)
+        )
         self._node_flasher_service = node_flasher_service
 
         self.put_req_queue = SimpleQueue()  # send new put requests from here
@@ -77,8 +84,13 @@ class EdlService(Service):
         self._cfdp_source_handler = None
         self._cfdp_dest_handler = None
 
+        self.payload_cfdp_tm_queue = SimpleQueue()  # send payload telemetry pdus from here
+        self.payload_cfdp_src_queue = SimpleQueue()  # send payload tc for the source here
+
         self.GND_ID = ByteFieldU8(0)
         self.SAT_ID = ByteFieldU8(1)
+        self._event = Event()
+        self._event.clear()
         self._init_cfdp(node.fwrite_cache)
 
         # objs
@@ -92,6 +104,7 @@ class EdlService(Service):
         self._edl_rejected_count_obj = edl_rec["rejected_count"]
         self._edl_cfdp_seq_count_obj = edl_rec["cfdp_seq_num"]
         self._last_edl_obj = edl_rec["last_timestamp"]
+        self._scid = edl_rec["scid"]
 
     def on_start(self) -> None:
         self._cfdp_source_handler.set_seq_num(self._edl_cfdp_seq_count_obj.value)
@@ -101,6 +114,7 @@ class EdlService(Service):
             self._cfdp_source_handler.get_seq_num,
             self._cfdp_source_handler.set_seq_num,
         )
+        logger.info(f"starting edl using scid {hex(self._scid.value)}")
 
     def __del__(self) -> None:
         # redefinition of the service destructor to handle the cfdp threads
@@ -124,7 +138,7 @@ class EdlService(Service):
                     # FIXME this value should come from EdlPacket but EdlPacket does not define it.
                     # How does the exact value get determined? Currently it's just a mirror of the
                     # value in edl_file_upload.py
-                    max_packet_len=950,
+                    max_packet_len=966,
                     closure_requested=True,
                     crc_on_transmission=False,
                     default_transmission_mode=TransmissionMode.ACKNOWLEDGED,
@@ -161,6 +175,9 @@ class EdlService(Service):
     def _hmac_key(self) -> bytes:
         edl_rec = self.node.od["edl"]
         active_key = edl_rec["active_crypto_key"].value
+        if active_key > 3:
+            edl_rec["active_crypto_key"].value = 0
+            active_key = 0
         return edl_rec[f"crypto_key_{active_key}"].value
 
     @property
@@ -191,11 +208,6 @@ class EdlService(Service):
             self._rejected_count &= 0xFF_FF_FF_FF
             logger.error(f"invalid EDL request packet: {e}")
             return None  # no responses to invalid packets
-        except SdlsInvalidHmacError as e:
-            self._rejected_count += 1
-            self._rejected_count &= 0xFF_FF_FF_FF
-            logger.error(f"invalid EDL request packet: {e}")
-            return None  # no responses to invalid packets
 
         if self._flight_mode and packet.seq_num < self._sequence_count:
             logger.error(
@@ -215,7 +227,7 @@ class EdlService(Service):
     def _respond(self, vcid: EdlVcid, payload: Union[PduHolder, EdlCommandResponse]) -> None:
         try:
             res_packet = EdlPacket(payload, self._sequence_count, SRC_DEST_UNICLOGS)
-            res_message = res_packet.pack(self._hmac_key)
+            res_message = res_packet.pack(self._scid.value, self._hmac_key)
         except (EdlCommandError, EdlPacketError, ValueError) as e:
             logger.exception(f"EDL response generation raised: {e}")
             return
@@ -224,6 +236,8 @@ class EdlService(Service):
             self._cmd_downlink.put_nowait(res_message)
         elif vcid == EdlVcid.FILE_TRANSFER:
             self._file_downlink.put_nowait(res_message)
+        elif vcid == EdlVcid.PAYLOAD_FILE_DOWNLINK:
+            self._payload_file_downlink.put_nowait(res_message)
 
     def _process_command(self) -> None:
         try:
@@ -261,6 +275,24 @@ class EdlService(Service):
             next_tm = self._cfdp_tm_queue.get(False)
             self._respond(EdlVcid.FILE_TRANSFER, next_tm.pdu)
 
+    def _process_payload_cfdp(self) -> None:
+        try:
+            frame = self._payload_file_uplink.get_nowait()
+        except Empty:
+            frame = None
+
+        if frame is not None:
+            req_packet = self._frame_to_packet(frame)
+        else:
+            req_packet = None
+
+        if req_packet is not None:
+            self.payload_cfdp_src_queue.put_nowait(req_packet.payload)
+
+        while not self.payload_cfdp_tm_queue.empty():
+            next_tm = self.payload_cfdp_tm_queue.get(False)
+            self._respond(EdlVcid.PAYLOAD_FILE_DOWNLINK, next_tm.pdu)
+
     def _handle_pdu(self, pdu: AbstractFileDirectiveBase):
         packet_dest = get_packet_destination(pdu)
         logger.debug(f"putting cfdp pdu in {packet_dest} queue")
@@ -272,8 +304,12 @@ class EdlService(Service):
             logger.error("receieved CFDP pdu intended for unknown destination!")
 
     def on_loop(self):
-        self._process_command()
-        self._process_cfdp()
+        try:
+            self._process_command()
+            self._process_cfdp()
+            self._process_payload_cfdp()
+        except Exception as e:
+            logger.error(f"Got error in EDL's onloop: {e}")
         self.sleep_ms(50)
 
     def _run_cmd(self, request: EdlCommandRequest) -> EdlCommandResponse:
@@ -388,7 +424,7 @@ class EdlService(Service):
         elif request.code == EdlCommandCode.RTC_SET_TIME:
             ts = request.args[0]
             logger.info(f"EDL setting the RTC time to {ts}")
-            ret = set_rtc_time(ts)
+            ret = set_rtc_time(ts, get_rtc_id())
             ret = ret and set_system_time_to_rtc_time()
         elif request.code == EdlCommandCode.TIME_SYNC:
             logger.info("EDL sending time sync TPDO")

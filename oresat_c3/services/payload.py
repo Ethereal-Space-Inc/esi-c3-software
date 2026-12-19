@@ -8,44 +8,76 @@ of extending it to other payloads later.
 import subprocess
 import time
 from pathlib import Path
-from threading import Event
+from queue import SimpleQueue
+from threading import Event, Thread
 from time import monotonic
 
 import serial
 from canopen.objectdictionary import ODVariable
 from canopen.sdo.exceptions import SdoError
-from olaf import Service, logger
+from cfdppy import CfdpState
+from cfdppy.mib import (
+    RemoteEntityConfig,
+    RemoteEntityConfigTable,
+)
+from cfdppy.request import PutRequest
+from olaf import MasterNode, Service, logger
 from oresat_configs.constants import Mission
+from spacepackets.cfdp import (
+    ChecksumType,
+    TransmissionMode,
+)
+from spacepackets.util import ByteFieldU8
 
 from ..protocols.cachestore import CacheStore
+from ..protocols.cfdp import (
+    SourceEntityHandler,
+)
 from ..subsystems.opd import OpdNode
+from .edl import EdlService
 from .node_manager import NodeManagerService
+from .radios import RadiosService
 
 
 class PayloadService(Service):
     BAT_LEVEL_LOW = 6500
     BAT_LEVEL_HIGH = 7500
 
-    def __init__(self, node_mgr: NodeManagerService, mission: Mission, mock: bool = True) -> None:
+    def __init__(
+        self,
+        radio_mgr: RadiosService,
+        edl_srvce: EdlService,
+        node_mgr: NodeManagerService,
+        mission: Mission,
+        mock: bool = True,
+    ) -> None:
         super().__init__()
         self._node_mgr = node_mgr
+        self._radios = radio_mgr
+        self._edl = edl_srvce
+
         self._mission = mission
         self._mock = mock
         self._payload_handler = None
         # event used to centrally tell payload services to powersave / resume
         self._power_indicatior_event = Event()
         self._power_indicatior_event.clear()
+        self._downlink_thread = None
 
     def on_start(self) -> None:
-        time.sleep(5)
-
         self._state = self.node.od["payload_ctrl"]["state"]
         self._file_register = self.node.od["payload_ctrl"]["file_register"]
         self._enabled = self.node.od["payload_ctrl"]["enabled"]
 
+        self._sdr_should_enable = self.node.od["sdr_ctrl"]["should_enable"]
+        self._sdr_sband_downlink = self.node.od["sdr_ctrl"]["sband_downlink"]
+
         bat_1_rec = self.node.od["battery_1"]
-        self._vbatt_bp1_obj = bat_1_rec["pack_1_vbatt"]
-        self._vbatt_bp2_obj = bat_1_rec["pack_2_vbatt"]
+        bat_2_rec = self.node.od["battery_2"]
+        self._vbatt_b1_obj = bat_1_rec["pack_1_vbatt"]
+        self._vbatt_b2_obj = bat_2_rec["pack_1_vbatt"]
+
+        self._downlink_handler = None
 
         if self._mission.__str__() == "osiris_b1":
             logger.info("creating osiris payload handler")
@@ -56,6 +88,16 @@ class PayloadService(Service):
                 self.node.fwrite_cache,
                 self._power_indicatior_event,
                 self._mock,
+                self.node,
+            )
+            self._downlink_end = Event()
+            self._downlink_handler = OsirisDownlink(
+                self.node.fread_cache,
+                self._radios,
+                self._edl,
+                self._sdr_should_enable,
+                self._sdr_sband_downlink,
+                self._downlink_end,
             )
         elif self._mission.__str__() == "osiris_c":
             logger.info("creating osiris-c payload handler - Empty right now")
@@ -83,8 +125,14 @@ class PayloadService(Service):
                 self._enabled.value = False
                 self._state.value = 0
 
-        if self._vbatt_bp1_obj.value < 2000 and self._vbatt_bp2_obj.value < 2000:
-            logger.error("Battery is not giving coherent data!")
+        if self._downlink_handler is not None:
+            self.node.add_sdo_callbacks("payload_ctrl", "downlink_now", None, self.downlink_now)
+
+
+    def __del__(self) -> None:
+        if self._downlink_thread is not None and self._downlink_thread.is_alive():
+            self._downlink_end.set()
+            self._downlink_thread.join()
 
     def on_loop(self) -> None:
         # todo: make sure this works as intended
@@ -97,6 +145,7 @@ class PayloadService(Service):
             except Exception as e:
                 logger.error(f"Payload handler got error: {e}")
                 self._payload_handler = None
+                self._state.value = 0xFD
         else:
             time.sleep(2)
 
@@ -110,16 +159,26 @@ class PayloadService(Service):
     def power_low(self):
         """Returns true if the battery is below the low threshold"""
         return (
-            self._vbatt_bp1_obj.value < self.BAT_LEVEL_LOW
-            and self._vbatt_bp2_obj.value < self.BAT_LEVEL_LOW
+            self._vbatt_b1_obj.value < self.BAT_LEVEL_LOW
+            and self._vbatt_b2_obj.value < self.BAT_LEVEL_LOW
         )
 
     def power_high(self):
         """Returns true if the battery is above the high threshold"""
         return (
-            self._vbatt_bp1_obj.value > self.BAT_LEVEL_HIGH
-            and self._vbatt_bp2_obj.value > self.BAT_LEVEL_HIGH
+            self._vbatt_b1_obj.value > self.BAT_LEVEL_HIGH
+            and self._vbatt_b2_obj.value > self.BAT_LEVEL_HIGH
         )
+
+    def downlink_now(self, val: bool):
+        if self._radios.sband is not None:
+            if self._downlink_thread is not None:
+                self._downlink_end.set()
+                self._downlink_thread.join()
+
+            self._downlink_end.clear()
+            self._downlink_thread = Thread(target=self._downlink_handler.handle_downlink)
+            self._downlink_thread.start()
 
 
 class BeeconHandler:
@@ -202,10 +261,10 @@ class PiPlasmaHandler:
 
     def __del__(self):
         if (
-            self._node_mgr.node_status("piplasma_sci") == 1
-            or self._node_mgr.node_status("piplasma_sci") == 2
+            self._node_mgr.node_status("science_card") == 1
+            or self._node_mgr.node_status("science_card") == 2
         ):
-            self._node_mgr.disable("piplasma_sci")
+            self._node_mgr.disable("science_card")
 
     def loop(self):
         if self._mock:
@@ -225,17 +284,17 @@ class PiPlasmaHandler:
 
     def _idle(self):
         if (
-            self._node_mgr.node_status("piplasma_sci") == 1
-            or self._node_mgr.node_status("piplasma_sci") == 2
+            self._node_mgr.node_status("science_card") == 1
+            or self._node_mgr.node_status("science_card") == 2
         ):
-            self._node_mgr.disable("piplasma_sci")
+            self._node_mgr.disable("science_card")
         if self._piplasma is not None:
             self._piplasma.close()
             self._piplasma = None
         time.sleep(1)
 
     def _boot_piplasma(self):
-        sci_status = self._node_mgr.node_status("piplasma_sci")
+        sci_status = self._node_mgr.node_status("science_card")
         if sci_status == 1:  # wait for the card to boot.
             time.sleep(1)
         elif sci_status == 2:  # on. Goto state 2.
@@ -244,7 +303,7 @@ class PiPlasmaHandler:
         elif sci_status == 4 or sci_status == 0xFF:  # nothing to do.
             time.sleep(10)
         else:  # turn the card on.
-            self._node_mgr.enable("piplasma_sci")
+            self._node_mgr.enable("science_card")
 
     def _process_input(self):
         self._handle_file()
@@ -289,25 +348,38 @@ class PiPlasmaHandler:
         self._store.create_file(new_file)
         self._file = new_file
 
+        files = self.node.fwrite_cache.files("piplasma")
+        while len(files) > self._od_max_num_files.value:
+            files = sorted(files)
+            logger.warning(f"Deleting file {files[0].name}")
+            self.node.fwrite_cache.delete_file(files[0])
+            files = self.node.fwrite_cache.files("piplasma")
 
+
+### TODO: ISSUES WITH THE OSIRIS HANDLER
+### does not delete files if we have too many
 class OsirisHandler:
     def __init__(
         self,
         in_state: ODVariable,
         file_register: ODVariable,
         node_mgr: NodeManagerService,
-        store: CacheStore,
+        read_store: CacheStore,
         pwr_event: Event,
         mock: bool,
+        node: MasterNode,
     ):
         self._state = in_state
         self._node_mgr = node_mgr
-        self._store = store
+        self._read_store = read_store
         self._pwr_event = pwr_event
         self._file_register = file_register
         self._mock = mock
+        self._node = node
         self._timeout = 0
         self._last_state_val = 0
+        self._ppp_proc = None
+        self._bootup_state = 0
 
         if self._state.value > 1:
             self._state.value = 1
@@ -321,7 +393,8 @@ class OsirisHandler:
             time.sleep(2)
             return
 
-        # self._pwr_event
+        if self._pwr_event.is_set() and self._state.value != 0:
+            self._state.value = 5
 
         state_val = self._state.value
         if state_val == 0 and self._last_state_val != 0:
@@ -339,28 +412,27 @@ class OsirisHandler:
             self._shutdown()
         if state_val == 5:
             self._powersave()
-        if state_val == 0xFE or state_val == 0xFF:
-            time.sleep(1)
+        if state_val >= 0xF0:
+            pass
         self._last_state_val = state_val
+        time.sleep(1)
 
     def _idle(self):
         if (
-            self._node_mgr.node_status("osiris_sci") == 1
-            or self._node_mgr.node_status("osiris_sci") == 2
+            self._node_mgr.node_status("science_card") == 1
+            or self._node_mgr.node_status("science_card") == 2
         ):
-            self._node_mgr.disable("osiris_sci")
+            self._shutdown()
 
     def _startup(self):
         """Turns on the Card. If the card dies, go to the dead mode (does nothing) otherwise cont"""
-        while self._node_mgr.node_status("osiris_sci") == 1:
-            time.sleep(0.1)
-        if self._node_mgr.node_status("osiris_sci") == 0xFF:  # dead
+        self._node_mgr.enable("science_card")
+        if self._node_mgr.node_status("science_card") == 0xFF:  # dead
             self._state.value = 0xFF
             return
-        if self._node_mgr.node_status("osiris_sci") != 2:
-            time.sleep(10)
-            return
-        self._state.value = 2
+        if self._node_mgr.node_status("science_card") == 2:
+            self._bootup_state = 0
+            self._state.value = 2
 
     def _bootup(self):
         """
@@ -368,86 +440,270 @@ class OsirisHandler:
         phase. Fails to the 0xFE state if we lose contact with the science card, requiring manual
         recovery.
         """
-        while self._timeout > 0:
+        if self._timeout > 0:
             self._timeout -= 1
-            time.sleep(1)
             return
 
-        current_state = self._get_bootstate()
-        if current_state == 0:  # turn on the Oxco, wait 3 minutes for warming.
-            self._change_bootup(1, 180)
-        elif current_state == 1:  # turn on the septentrio. Allow 15 sec to boot.
-            self._change_bootup(2, 15)
-        elif current_state == 2:
-            self._change_bootup(3, 5)
-        elif current_state == 3:
+        if self._bootup_state == 0:  # turn on the powerswitch, Oxco, wait 3 minutes for warming.
+            self._sdo_write_value(0x4000, 0, 1)
+            self._sdo_write_value(0x4001, 0x1, 1)
+            self._timeout = 180
+            self._bootup_state = 1
+        elif self._bootup_state == 1:  # turn on the septentrio. Allow 15 sec to boot and lock.
+            self._sdo_write_value(0x4001, 0x2, 1)
+            self._timeout = 15
+            self._bootup_state = 2
+        elif self._bootup_state == 2:  # turn on the LNA, Picozed.
+            self._sdo_write_value(0x4001, 0x4, 1)
+            self._sdo_write_value(0x4001, 0x3, 1)
+            self._timeout = 5
+            self._bootup_state = 3
+        elif self._bootup_state == 3:
             self._activate_pppd()
             self._state.value = 3
 
     def _active(self):
         # have we been commanded to send a file to the osiris?
+        # TODO: COuld be better.
         if self._file_register.value != "":
-            self._send_file()
+            self._send_file_to_picozed()
             self._file_register.value = ""
+
+        if not self._node.od["performance_override"].value:
+            self._node.od["performance_override"].value = True
 
         # should we powersave?
         if self._pwr_event.is_set():
             self._state.value = 5
-            self._idle()
 
     def _shutdown(self):
         # At some point in the future, we should send a command to the osiris to dump all data now.
-        self._node_mgr.disable("osiris_sci")
+        self._node_mgr.disable("science_card")
+        self._bootup_state = 0
         self._state.value = 0
 
+        if self._node.od["performance_override"].value:
+            self._node.od["performance_override"].value = False
+
     def _powersave(self):
-        self._node_mgr.disable("osiris_sci")
+        if (
+            self._node_mgr.node_status("science_card") == 1
+            or self._node_mgr.node_status("science_card") == 2
+        ):
+            self._node_mgr.disable("science_card")
+            self._bootup_state = 0
+            if self._node.od["performance_override"].value:
+                self._node.od["performance_override"].value = False
 
         if not self._pwr_event.is_set():
             self._state.value = 1
 
     def _activate_pppd(self):
         self._ppp_proc = subprocess.Popen(
-            "/usr/sbin/pppd",
-            "nodetach",
-            "nocrtscts",
-            "lock",
-            "noauth",
-            "maxfail",
-            "0",
-            "persist",
-            "10.0.41.1:10.0.41.2",
-            "passive",
-            "local",
-            "noproxyarp",
-            "/dev/ttyS3",
-            "921600",
+            [
+                "/usr/sbin/pppd",
+                "nodetach",
+                "nocrtscts",
+                "lock",
+                "noauth",
+                "maxfail",
+                "0",
+                "persist",
+                "10.0.41.1:10.0.41.2",
+                "passive",
+                "local",
+                "noproxyarp",
+                "/dev/ttyS3",
+                "921600",
+            ]
         )
 
-    def _change_bootup(self, new_state: int, timeout: int) -> None:
-        self._timeout = 5
-        res = self._set_bootstate(2)
-        if not res:
-            self._state.value = 0xFE
+    def _sdo_read_value(self, index: int, subindex: int) -> int:
+        """Everything that we're reading is unsigned, so -1 indicates failure."""
+        if subindex == 0:
+            subindex = None
 
-    def _set_bootstate(self, new_state: int) -> bool:
-        try:
-            self.node.sdo_write("osiris_sci", 0x4001, 0x2, new_state)
-        except SdoError as e:
-            logger.error(f"failed to send sdo command : {e}")
-            return False
-        return True
+        tries = 0
+        while True:
+            try:
+                value = self._node.sdo_read("science_card", index, subindex)
+                return value
+            except SdoError as e:
+                logger.error(f"failed to send sdo command to science card: {e}")
+                tries += 1
+                if tries > 2:
+                    return -1
+                time.sleep(1)
 
-    def _get_bootstate(self, new_state: int) -> int:
-        try:
-            value = self.node.sdo_read("osiris_sci", 0x4001, 0x2)
-        except SdoError as e:
-            logger.error(f"failed to send sdo command : {e}")
-            return -1
-        return value
+    def _sdo_write_value(self, index: int, subindex: int, value: int) -> bool:
+        """Tries to write to the science card in a robust manner. False indicates failure."""
+        if subindex == 0:
+            subindex = None
 
-    def _send_file(self) -> None:
+        tries = 0
+        while True:
+            try:
+                self._node.sdo_write("science_card", index, subindex, value)
+                return True
+            except SdoError as e:
+                logger.error(f"failed to send sdo command to science card: {e}")
+                tries += 1
+                if tries > 2:
+                    return False
+                time.sleep(1)
+
+    def _send_file_to_picozed(self) -> None:
         filename = self._file_register.value
         cmd = f"scp -O /var/cache/oresat/fwrite/{filename} root@10.0.41.2:/tmp/uploads"
         subprocess.run(cmd)
         # TODO: Add better reporting
+
+
+### TODO: issues with the downlink:
+### doesn't spit out data fast enough, since its working on the UHF constraint. Should happen all
+#   immediately.
+### Should be modified to allow class 2 reliable transfer, since the s-band is no longer so finicky.
+### does not chunk files well if we've got too much. realistically file archive creation should
+#   happen in the payload handler, not downlink
+### Downlink is heavy enough that it should use performance override
+### Need to think about how it is told to downlink more
+
+
+### INTERIM
+### NOT FOR PRODUCTION.
+class OsirisDownlink:
+    """Class intended to handle managing the downlink through the SDR. Works with but independent of
+    the OsirisHandler. Has its own cfdp source entity."""
+
+    def __init__(
+        self,
+        fread_cache: CacheStore,
+        radios: RadiosService,
+        edlsrv: EdlService,
+        should_enable: ODVariable,
+        downlink_through_sband: ODVariable,
+        kill_downlink: Event,
+    ):
+        """Create the cfdp source entity."""
+
+        self._fread = fread_cache
+        self._radios = radios
+        self._edlsrv = edlsrv
+        self._od_sdr_enable = should_enable
+        self._od_sdr_downlk = downlink_through_sband
+
+        self._payload_put_req_queue = SimpleQueue()
+        self.GND_ID = ByteFieldU8(10)
+        self.SAT_ID = ByteFieldU8(20)
+        self._event = Event()
+        self._event.clear()
+
+        remote_entities = RemoteEntityConfigTable(
+            [
+                RemoteEntityConfig(
+                    entity_id=self.GND_ID,
+                    max_file_segment_len=None,
+                    max_packet_len=966,
+                    closure_requested=True,
+                    crc_on_transmission=False,
+                    default_transmission_mode=TransmissionMode.ACKNOWLEDGED,
+                    crc_type=ChecksumType.MODULAR,  # Yamcs only supports the legacy modular crc.
+                    immediate_nak_mode=False,
+                    nak_timer_interval_seconds=5.0,
+                ),
+            ]
+        )
+
+        self._cfdp_source_handler = SourceEntityHandler(
+            self._payload_put_req_queue,
+            self._edlsrv.payload_cfdp_src_queue,
+            self._edlsrv.payload_cfdp_tm_queue,
+            fread_cache,
+            remote_entities,
+            self.GND_ID,
+            self.SAT_ID,
+            self._event,
+            busy_delay=0.001,
+        )
+        # self._cfdp_source_handler.start()
+        self._kill_downlink = kill_downlink
+
+    def _create_file_archive(self) -> str:
+        """
+        Take all of the files from the picozed (.bz2 in the filename somewhere) and put them into
+        an archive. We don't compress the arhive because all the component files are already
+        compressed.
+        """
+
+        # get the files from the fread directory, reduce it to the ones that use bz2 (from picozed)
+        files = self._fread.data
+        files_to_downlink = [file.name for file in files if "bz2" in file.name]
+
+        # create a new tar archive and put all of the files into it.
+        new_archive = f"osiris_archive_{time.time()}.tar"
+        cmd = f"tar -rf {new_archive} {' '.join(files_to_downlink)}"
+        logger.info(f"Running cmd \"{cmd}\" to prepare archive for downlink.")
+        subprocess.run(cmd, shell=True, cwd=self._fread.dir)
+
+        # delete the files that are now in the archive.
+        for file in files_to_downlink[:]:
+            self._fread.delete_file(file)
+
+        return new_archive
+
+    def _create_pdu(self, file: str):
+        """Create a pdu from the given str as a filename and put it into the source handler."""
+        self._transmission_bytes = self._fread.stat(Path(file))
+
+        # create the PDU
+        put_req = PutRequest(
+            destination_id=self.GND_ID,
+            source_file=Path(file),
+            dest_file=Path(file),
+            trans_mode=TransmissionMode.UNACKNOWLEDGED,  # for testing, blind transfer
+            closure_requested=False,
+        )
+
+        self._payload_put_req_queue.put(put_req)
+
+    def handle_downlink(self):
+        """Master function that should be called when trying to downlink."""
+
+        # turn on the sband
+        self._od_sdr_enable.value = True
+        prev_sdr_downlink = self._od_sdr_downlk.value
+        self._od_sdr_downlk.value = False
+        time.sleep(3)
+
+        # create the archive the raspi was
+        archive = self._create_file_archive()
+
+        # await the S band being on.
+        while not self._radios.sdr_ready():
+            time.sleep(1)
+            if self._kill_downlink.is_set():
+                return
+
+        # Turn on the source handler and create the PDU.
+        self._cfdp_source_handler.start()
+        self._create_pdu(archive)
+        time.sleep(5)
+
+        # await the src_handler entering idle mode then stop it
+        while not self._cfdp_source_handler.source_handler.state == CfdpState.IDLE:
+            time.sleep(1)
+            if self._kill_downlink.is_set():
+                return
+        self._event.set()
+        time.sleep(2)
+        self._event.clear()
+
+        # await the sband having no more frames to send and having returned to the ready state.
+        while (not self._radios.sband_queue.empty()) or (not self._radios.sband.can_send_now()):
+            time.sleep(1)
+            if self._kill_downlink.is_set():
+                return
+
+        # turn off the sband
+        self._od_sdr_enable.value = False
+        self._od_sdr_downlk.value = prev_sdr_downlink
